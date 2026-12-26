@@ -13,7 +13,7 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
 - Generates experiment designs using Latin hypercube sampling or a linear-range grid.
 - Writes one YAML setup file for each generated experiment.
 - Produces a CSV table and interactive Plotly HTML plots describing the generated design.
-- Stores campaign versions and keeps campaign metadata in the application database.
+- Stores an immutable initial campaign-definition version and keeps campaign metadata in the application database.
 - Can write a campaign-level CALPHAD request for an externally configured solver adapter.
 
 ## Installation and launch (Windows)
@@ -250,7 +250,7 @@ Tests cover campaign serialization, experiment generation, naming metadata, and 
 ## Security, storage and deployment notes
 
 - The tracked `config/app_config.yaml` is a safe example. Put site-specific storage paths in the ignored `config/app_config.local.yaml`; never commit internal network paths. The app and launchers both read the local override.
-- SQLite is always kept on the Campaign Manager host's local disk. Set `database_backup_path` in `config/app_config.local.yaml` to a backup file on the shared storage. The application uses SQLite's online backup API after campaign create/edit operations and atomically replaces the backup file. Do not place the live SQLite database on SMB/NFS.
+- SQLite is always kept on the Campaign Manager host's local disk. Set `database_backup_path` in `config/app_config.local.yaml` to a backup file on the shared storage. The application uses SQLite's online backup API after campaign creation and atomically replaces the backup file. Do not place the live SQLite database on SMB/NFS.
 - `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
 - Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
 - Plotly HTML files share one local JavaScript bundle per campaign and can be opened without internet access.
