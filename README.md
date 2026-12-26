@@ -245,3 +245,11 @@ Tests cover campaign serialization, experiment generation, naming metadata, and 
 - Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
 - Plotly HTML files embed their JavaScript and can be opened without internet access.
 - Configure `parameter_limits` in `config/options.yaml` from the validated equipment operating envelopes. The public example deliberately leaves maximums unset, which blocks use until configured.
+
+
+## Legacy desktop editor
+
+`sdl_campaign_manager.py` is deprecated. It writes the legacy schema version
+1.0 and is retained only for legacy inspection/reproduction. Use the web
+Campaign Manager for new schema version 2.0 campaigns. Do not mix its output
+with current web campaign definitions without an explicit migration.
