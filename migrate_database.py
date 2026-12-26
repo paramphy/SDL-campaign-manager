@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import yaml
@@ -39,11 +40,11 @@ def main() -> None:
     if temporary.exists():
         temporary.unlink()
     try:
-        with sqlite3.connect(str(source), timeout=30) as src:
+        with closing(sqlite3.connect(str(source), timeout=30)) as src:
             tables = {row[0] for row in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"campaigns", "versions"}.issubset(tables):
                 raise SystemExit("Source database does not contain Campaign Manager campaigns and versions tables.")
-            with sqlite3.connect(str(temporary), timeout=30) as dst:
+            with closing(sqlite3.connect(str(temporary), timeout=30)) as dst:
                 src.backup(dst)
         if target.exists():
             if previous.exists():
@@ -56,7 +57,7 @@ def main() -> None:
         if previous.exists() and not target.exists():
             previous.replace(target)
         raise
-    with sqlite3.connect(str(target)) as check:
+    with closing(sqlite3.connect(str(target))) as check:
         campaigns = check.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
     print(f"Migrated {campaigns} campaign(s) to: {target}")
     if previous.exists():
