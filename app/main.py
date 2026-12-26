@@ -165,6 +165,13 @@ def save_yaml(cid, version, text, folder=None):
     folder = Path(folder) if folder is not None else campaign_path(cid)
     version_file = folder / "versions" / f"v{version:03d}" / "experiment_setup.yaml"
     if version_file.exists():
+        with db() as c:
+            committed = c.execute(
+                "SELECT 1 FROM versions WHERE campaign_id=? AND version=?",
+                (cid, version),
+            ).fetchone()
+        if committed:
+            raise FileExistsError("That version is already committed; reload the campaign.")
         version_file.unlink()
     atomic_write(version_file, text)
     return folder, version_file
@@ -474,7 +481,12 @@ async def edit(request: Request,cid:str):
                 atomic_write(master_path, previous_master)
             if previous_latest is not None:
                 atomic_write(latest_path, previous_latest)
-            if vf.exists():
+            with db() as c:
+                committed = c.execute(
+                    "SELECT 1 FROM versions WHERE campaign_id=? AND version=?",
+                    (cid, version),
+                ).fetchone()
+            if not committed and vf.exists():
                 vf.unlink()
             raise
         if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
