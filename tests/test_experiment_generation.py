@@ -26,7 +26,7 @@ def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_pa
         },
         "characterization": [],
     }
-    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=7)
+    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=7, campaign_version=1)
     experiment_root = tmp_path / "experiments"
     assert manifest["number_of_experiments"] == 3
     assert manifest["naming"]["selected_parameters"][0]["parameter"] in {
