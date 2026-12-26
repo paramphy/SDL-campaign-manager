@@ -347,9 +347,11 @@ async def create(request: Request):
                       (cid,1,timestamp,request.session["user"],str(vf)))
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
+        form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
+                       for key in f.keys()}
         return render(request,"campaign_form.html",mode="new",campaign=None,data={},
           selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",now()),options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form=f)
+          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
 
 @app.get("/campaigns/{cid}", response_class=HTMLResponse)
 def detail(request: Request,cid:str):
@@ -417,9 +419,13 @@ async def edit(request: Request,cid:str):
               (cid,version,timestamp,request.session["user"],str(vf)))
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
-        return render(request,"campaign_form.html",mode="edit",campaign=campaign,data={},
+        import yaml as y
+        saved_data = y.safe_load((Path(campaign["storage_path"]) / "experiment_setup.yaml").read_text(encoding="utf-8")) or {}
+        form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
+                       for key in f.keys()}
+        return render(request,"campaign_form.html",mode="edit",campaign=campaign,data=saved_data,
           selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",campaign["created_at"]),preserve_campaign_name=f.get("preserve_campaign_name")=="true",options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form=f)
+          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
 
 @app.post("/campaigns/{cid}/generate-experiments")
 async def generate_campaign_experiments(request: Request, cid: str):
