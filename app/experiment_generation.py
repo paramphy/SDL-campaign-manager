@@ -459,8 +459,6 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool = False):
     """Create or retry one CALPHAD request per campaign-definition content hash."""
     import hashlib
-    import platform
-
     definition = yaml.safe_dump(master, sort_keys=True).encode("utf-8")
     digest = hashlib.sha256(definition).hexdigest()
     folder = Path(campaign_dir) / "calphad"
