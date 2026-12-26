@@ -462,7 +462,18 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool = False):
     """Create or retry one CALPHAD request per campaign-definition content hash."""
     import hashlib
-    definition = yaml.safe_dump(master, sort_keys=True).encode("utf-8")
+    # Hash only scientific inputs. Researcher names, objectives and timestamps
+    # are provenance metadata and must not trigger a new thermodynamic run.
+    scientific_definition = {
+        "campaign_id": master.get("campaign", {}).get("id"),
+        "materials": master.get("materials", {}),
+        "experiment_design": {
+            "parameters": master.get("experiment_design", {}).get("parameters", {}),
+        },
+        "phase_generation": master.get("computational", {}).get("phase_generation", {}),
+        "calphad": master.get("computational", {}).get("calphad", {}),
+    }
+    definition = yaml.safe_dump(scientific_definition, sort_keys=True).encode("utf-8")
     digest = hashlib.sha256(definition).hexdigest()
     folder = Path(campaign_dir) / "calphad"
     folder.mkdir(parents=True, exist_ok=True)
@@ -482,8 +493,18 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
     )
     if same_request and not force_retry:
         # A matching completed or active request must never be resubmitted.
-        if old.get("status") in {"submitted", "running", "completed"}:
+        if old.get("status") in {"running", "completed"}:
             return old
+        if old.get("status") == "submitted":
+            submitted_at = old.get("submitted_at")
+            try:
+                age = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(submitted_at)).total_seconds()
+            except (TypeError, ValueError):
+                age = 1801
+            if age < 1800:
+                return old
+            old["status"] = "error"
+            old["message"] = "No adapter status update was received within 30 minutes; retry is available."
 
     request = {
         "request_id": request_id,
