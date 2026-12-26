@@ -28,13 +28,19 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
    pip install -r requirements.txt
    ```
 
-6. Set a unique application password before first launch. In PowerShell, for the current session:
+6. Set a unique application password before first launch. For one account, in PowerShell for the current session:
 
    ```powershell
    $env:SDL_PASSWORD = "replace-with-a-unique-password-at-least-12-characters"
    ```
 
-   Set `SDL_SESSION_SECRET` to a long random secret for managed deployments. The app refuses to start without a sufficiently strong `SDL_PASSWORD`. Failed logins are throttled per client address.
+   For multiple individual accounts, set `SDL_USERS_JSON` to a JSON object mapping usernames to unique passwords (each at least 12 characters), for example:
+
+   ```powershell
+   $env:SDL_USERS_JSON = '{"researcher1":"unique-password-one","researcher2":"unique-password-two"}'
+   ```
+
+   When `SDL_USERS_JSON` is set, it replaces the single-account `SDL_USERNAME` / `SDL_PASSWORD` configuration. Set `SDL_SESSION_SECRET` to a long random secret for managed deployments. Failed logins are throttled per client address.
 
 7. Configure the approved physical operating limits in `config/options.yaml`. Every parameter maximum is intentionally unset in the public example; the app refuses to accept that parameter until the laboratory-approved maximum is supplied. Do not guess these values.
 
@@ -233,7 +239,7 @@ Tests cover campaign serialization, experiment generation, naming metadata, and 
 
 ## Security, storage and deployment notes
 
-- The tracked `config/app_config.yaml` is a safe example. Keep site-specific storage paths and credentials in a private deployment configuration; never commit internal network paths.
+- The tracked `config/app_config.yaml` is a safe example. Put site-specific storage paths in the ignored `config/app_config.local.yaml`; never commit internal network paths. The app and launchers both read the local override.
 - SQLite is always kept on the Campaign Manager host's local disk. Back up `data/campaigns.db` to the shared storage using a scheduled, consistent backup procedure; do not place the live SQLite database on SMB/NFS.
 - `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
 - Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
