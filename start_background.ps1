@@ -6,7 +6,8 @@ $LogDir = Join-Path $Root 'logs'
 $PidFile = Join-Path $LogDir 'campaign_manager.pid'
 $StdoutLog = Join-Path $LogDir 'stdout.log'
 $StderrLog = Join-Path $LogDir 'stderr.log'
-$Port = 8001 # Used only for the preflight collision check; run_server.py reads config.
+$PortOutput = & $Python -c "import yaml; from pathlib import Path; p=Path('config/app_config.yaml'); c=yaml.safe_load(p.read_text()) or {}; q=Path('config/app_config.local.yaml'); c.update(yaml.safe_load(q.read_text()) or {} if q.exists() else {}); print(c.get('port',8001))"
+$Port = [int]$PortOutput
 
 if (-not (Test-Path -LiteralPath $Python)) {
     throw "Virtual environment not found. Run install_windows.bat first. Expected: $Python"
