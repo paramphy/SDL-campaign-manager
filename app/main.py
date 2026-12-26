@@ -136,15 +136,13 @@ def atomic_write(path: Path, text: str):
         raise
 
 def save_yaml(cid, version, text, folder=None):
-    # Existing campaigns keep their recorded storage path. New campaigns pass
-    # their descriptive-name folder explicitly.
+    # The database latest_version is authoritative. A version directory that
+    # exists above that number is an orphan from an interrupted previous save.
     folder = Path(folder) if folder is not None else campaign_path(cid)
     version_file = folder / "versions" / f"v{version:03d}" / "experiment_setup.yaml"
-    latest_file = folder / "experiment_setup.yaml"
     if version_file.exists():
-        raise FileExistsError("That version already exists; reload the campaign.")
+        version_file.unlink()
     atomic_write(version_file, text)
-    atomic_write(latest_file, text)
     return folder, version_file
 
 def form_to_config(f):
@@ -433,7 +431,12 @@ async def generate_campaign_experiments(request: Request, cid: str):
     if not master_path.exists(): master_path=folder/"experiment_setup.yaml"
     master=yaml.safe_load(master_path.read_text(encoding="utf-8")) or {}
     try:
-        manifest=generate_experiments(master,folder,int(master.get("experiment_design",{}).get("number_of_experiments",0)),master.get("experiment_design",{}).get("random_seed"))
+        with db() as c:
+            campaign_version = c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?", (cid,)).fetchone()["latest_version"]
+        manifest=generate_experiments(master, folder,
+            int(master.get("experiment_design",{}).get("number_of_experiments",0)),
+            master.get("experiment_design",{}).get("random_seed"),
+            campaign_version=campaign_version)
         master.setdefault("naming", {})["parameter_ranking"] = manifest.get("naming", {}).get("parameter_ranking", [])
         master["naming"]["selected_parameters"] = manifest.get("naming", {}).get("selected_parameters", [])
         master["naming"]["process_code"] = manifest.get("naming", {}).get("process_code", master.get("campaign", {}).get("process_code", "ASDEP"))
