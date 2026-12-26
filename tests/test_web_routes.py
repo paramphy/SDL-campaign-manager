@@ -49,3 +49,12 @@ def test_plot_generation_shares_local_plotly_bundle(tmp_path):
     assert (plots / "plotly.min.js").is_file()
     html = (plots / "thickness_AD.html").read_text(encoding="utf-8")
     assert "plotly.min.js" in html
+
+def test_backup_share_failure_does_not_raise(tmp_path, monkeypatch):
+    from app import main
+
+    blocked_parent = tmp_path / "not-a-directory"
+    blocked_parent.write_text("file", encoding="utf-8")
+    monkeypatch.setitem(main.CFG, "database_backup_path", str(blocked_parent / "backup.db"))
+    # Backup is best-effort: an unavailable share must not undo a saved campaign.
+    main.backup_database()
