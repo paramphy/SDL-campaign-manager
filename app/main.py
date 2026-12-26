@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings, json
 
@@ -114,8 +115,8 @@ def backup_database():
     temporary = target.with_name(target.name + ".tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(DB, timeout=30) as source:
-            with sqlite3.connect(str(temporary)) as backup:
+        with closing(sqlite3.connect(DB, timeout=30)) as source:
+            with closing(sqlite3.connect(str(temporary))) as backup:
                 source.backup(backup)
         os.replace(temporary, target)
     except Exception as exc:
@@ -407,6 +408,7 @@ async def create(request: Request):
     login_required(request)
     f = await request.form()
     folder = None
+    created_folder = False
     created_in_db = False
     try:
         cfg = form_to_config(f)
@@ -420,6 +422,7 @@ async def create(request: Request):
         if folder.exists():
             raise ValueError("A campaign folder with this descriptive name already exists. Reload the form to obtain a new timestamp.")
         folder.mkdir(parents=True, exist_ok=False)
+        created_folder = True
         text = yaml_text(cfg)
         vf = folder / "versions" / "v001" / "experiment_setup.yaml"
         atomic_write(vf, text)
@@ -440,7 +443,7 @@ async def create(request: Request):
         backup_database()
         return RedirectResponse(f"/campaigns/{cid}", 303)
     except Exception as exc:
-        if folder is not None and folder.exists() and not created_in_db:
+        if created_folder and folder is not None and folder.exists() and not created_in_db:
             import shutil
             shutil.rmtree(folder, ignore_errors=True)
         form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
