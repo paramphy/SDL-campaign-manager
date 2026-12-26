@@ -463,6 +463,17 @@ def detail(request: Request,cid:str):
     if status_file.exists():
         try: calphad_status=yaml.safe_load(status_file.read_text(encoding="utf-8"))
         except Exception: calphad_status={"status":"unknown"}
+    if calphad_status and calphad_status.get("status") == "submitted":
+        try:
+            submitted_at = datetime.fromisoformat(calphad_status.get("submitted_at", ""))
+            if (datetime.now(timezone.utc) - submitted_at).total_seconds() > 1800:
+                calphad_status["status"] = "error"
+                calphad_status["message"] = "No adapter status update was received within 30 minutes; retry is available."
+                atomic_write(status_file, json.dumps(calphad_status, indent=2))
+        except (TypeError, ValueError):
+            calphad_status["status"] = "error"
+            calphad_status["message"] = "Submission time is missing or invalid; retry is available."
+            atomic_write(status_file, json.dumps(calphad_status, indent=2))
     manifest_file=Path(campaign["storage_path"])/"experiments"/"generation_manifest.yaml"
     manifest=yaml.safe_load(manifest_file.read_text(encoding="utf-8")) if manifest_file.exists() else None
     plots_dir=Path(campaign["storage_path"])/"analysis"/"plots"
