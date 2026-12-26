@@ -154,7 +154,7 @@ The application ranks genuinely varying scientific numeric parameters using thei
 
 The two parameters with the largest normalized ranges are included in the descriptive name. Fixed parameters, metadata, booleans, and internal identifiers are excluded. If only one scientific parameter varies, only that parameter is included. If none vary, the name contains the material token, process code, and sequence number.
 
-Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...nm` label is not a unit conversion. The physical unit and meaning of `thickness_AD` must be explicitly defined by the lab configuration before this parameter is used. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
+Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / areal density, stored in AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...AD` label is not a unit conversion. The physical unit and meaning of `thickness_AD` must be explicitly defined by the lab configuration before this parameter is used. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
 
 The final three-digit sequence component keeps descriptive names unique when rounded parameter values coincide. The complete parameter ranking is saved in the generation manifest and campaign naming metadata.
 
