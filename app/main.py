@@ -454,6 +454,26 @@ def run_campaign_calphad(request: Request, cid: str):
     create_calphad_request(master,folder)
     return RedirectResponse(f"/campaigns/{cid}",303)
 
+@app.post("/campaigns/{cid}/retry-calphad")
+def retry_campaign_calphad(request: Request, cid: str):
+    login_required(request)
+    with db() as c:
+        campaign = c.execute("SELECT * FROM campaigns WHERE campaign_id=?", (cid,)).fetchone()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found.")
+    if campaign["owner"] != request.session["user"]:
+        raise HTTPException(403, "Only the owner can retry CALPHAD.")
+    folder = Path(campaign["storage_path"])
+    master_path = folder / "campaign_master.yaml"
+    if not master_path.exists():
+        raise HTTPException(404, "Campaign definition not found.")
+    master = yaml.safe_load(master_path.read_text(encoding="utf-8")) or {}
+    if not master.get("computational", {}).get("calphad", {}).get("enabled"):
+        raise HTTPException(400, "Enable CALPHAD in the campaign definition first.")
+    create_calphad_request(master, folder, force_retry=True)
+    return RedirectResponse(f"/campaigns/{cid}", 303)
+
+
 @app.get("/campaigns/{cid}/plots/{filename}")
 def campaign_plot(request: Request, cid: str, filename: str):
     if not is_logged(request): return RedirectResponse("/login",303)
