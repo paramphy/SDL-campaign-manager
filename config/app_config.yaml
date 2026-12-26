@@ -1,5 +1,7 @@
-storage_root: \\argos.storage.uu.se\MyGroups$\Bronze\SOL_SDL\SDL Plans
-database_path: \\argos.storage.uu.se\MyGroups$\Bronze\SOL_SDL\SDL Plans\data\campaigns.db
-host: 0.0.0.0
+# Public example configuration. Keep site-specific paths and secrets in a
+# private deployment copy; do not commit internal network locations.
+storage_root: ./campaigns
+database_path: ./data/campaigns.db
+host: 127.0.0.1
 port: 8001
-session_cookie_secure: false
+session_cookie_secure: true
