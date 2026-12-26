@@ -498,7 +498,7 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
         if old.get("status") == "submitted":
             submitted_at = old.get("submitted_at")
             try:
-                age = (datetime.now(timezone.utc) - _dt.datetime.fromisoformat(submitted_at)).total_seconds()
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(submitted_at)).total_seconds()
             except (TypeError, ValueError):
                 age = 1801
             if age < 1800:
@@ -545,7 +545,7 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
 
     # Publish submitted before starting the child. The child may immediately
     # publish running/completed; the parent must not overwrite that newer state.
-    status.update({"status": "submitted", "message": "Submitted to configured CALPHAD adapter."})
+    status.update({"status": "submitted", "submitted_at": _utc(), "message": "Submitted to configured CALPHAD adapter."})
     write_status(status)
     try:
         subprocess.Popen(args, cwd=str(Path(campaign_dir)))
