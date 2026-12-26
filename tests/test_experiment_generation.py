@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from app.experiment_generation import generate_experiments
+from app.experiment_generation import generate_experiments, preview_experiment_names, _linear_grid_samples
 
 
 def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_path: Path):
@@ -100,3 +100,55 @@ def test_generation_creates_composition_plots_for_two_three_and_four_varied_elem
 
         plots = campaign_dir / "analysis" / "plots"
         assert (plots / expected_plot).is_file()
+
+
+
+def test_preview_calculates_names_without_creating_files(tmp_path: Path):
+    master = {
+        "campaign": {"id": "preview", "name": "preview", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "number_of_experiments": 6,
+            "random_seed": 42,
+            "parameters": {
+                "thickness_AD": {"vary": True, "lower": 80.0, "upper": 120.0},
+                "pressure_mTorr": {"vary": True, "lower": 2.0, "upper": 10.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+    result = preview_experiment_names(master)
+    assert result["number_of_experiments"] == 6
+    assert len(result["experiment_names"]) == 6
+    assert not list(tmp_path.iterdir())
+
+
+def test_linear_grid_has_evenly_spaced_marginal_levels():
+    varied = [(f"p{i}", 0.0, 1.0) for i in range(6)]
+    unit = _linear_grid_samples(varied, 20, seed=123)
+    expected = __import__("numpy").linspace(0.0, 1.0, 20)
+    assert unit.shape == (20, 6)
+    for column in range(6):
+        assert __import__("numpy").allclose(sorted(unit[:, column]), expected)
+
+
+def test_percent_parameter_uses_url_safe_name_and_plot_filename(tmp_path: Path):
+    master = {
+        "campaign": {"id": "percent", "name": "percent", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "parameters": {"rate_%": {"vary": True, "lower": 1.0, "upper": 5.0}},
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=5)
+    assert all("%" not in name for name in manifest["experiment_names"])
+    assert (tmp_path / "analysis" / "plots" / "rate_pct.html").is_file()
