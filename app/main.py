@@ -97,6 +97,26 @@ def db():
     c.row_factory = sqlite3.Row
     return c
 
+
+def backup_database():
+    """Create a consistent SQLite backup at the configured backup destination."""
+    destination = CFG.get("database_backup_path")
+    if not destination:
+        return
+    target = Path(destination).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        with sqlite3.connect(DB, timeout=30) as source, sqlite3.connect(str(temporary)) as backup:
+            source.backup(backup)
+        os.replace(temporary, target)
+    except Exception as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        warnings.warn(f"SQLite backup failed: {exc}", RuntimeWarning)
+
 with db() as c:
     c.execute("""CREATE TABLE IF NOT EXISTS campaigns(
       campaign_id TEXT PRIMARY KEY, campaign_name TEXT NOT NULL, owner TEXT NOT NULL,
@@ -386,6 +406,7 @@ async def create(request: Request):
                       (cid,name,request.session["user"],timestamp,timestamp,1,str(folder)))
             c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
                       (cid,1,timestamp,request.session["user"],str(vf)))
+        backup_database()
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
         form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
@@ -497,6 +518,7 @@ async def edit(request: Request,cid:str):
                 # Campaign persistence must not be rolled back by an optional
                 # external computation request.
                 pass
+        backup_database()
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
         import yaml as y
