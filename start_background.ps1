@@ -18,7 +18,8 @@ if (-not $env:SDL_PASSWORD -and -not $env:SDL_USERS_JSON) {
     if (-not (Test-Path -LiteralPath $CredentialFile)) {
         throw "No persistent login password found. Run .\set_password_windows.ps1 once as this Windows user."
     }
-    $SecurePassword = Get-Content -LiteralPath $CredentialFile -Raw | ConvertTo-SecureString
+    $EncryptedPassword = (Get-Content -LiteralPath $CredentialFile -Raw).Trim()
+    $SecurePassword = ConvertTo-SecureString -String $EncryptedPassword
     $Bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
     try { $env:SDL_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Bstr) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Bstr) }
