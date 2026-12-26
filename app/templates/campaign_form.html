@@ -253,7 +253,6 @@
   observer.observe(form, {childList: true, subtree: true});
   setTimeout(() => {
     restore();
-    observer.disconnect();
     form.dispatchEvent(new Event("input", {bubbles: true}));
     form.dispatchEvent(new Event("change", {bubbles: true}));
   }, 500);
