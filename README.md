@@ -92,9 +92,9 @@ The RTP setup contains one treatment step. The generated experiment YAML stores 
 
 Creates a space-filling design by stratifying each varying parameter range. The random seed is recorded in the campaign definition so that the design can be reproduced.
 
-**Linear-range grid**
+**Balanced linear-level design**
 
-Assigns evenly spaced levels to each varying parameter. The number of levels per dimension is selected from the requested experiment count, and exactly the requested number of points is selected from the implicit grid. The full Cartesian product is not materialized. This method is deterministic and does not use the random seed.
+Assigns every varying parameter evenly spaced marginal levels and permutes their order to reduce pairwise correlations. It is a balanced design, not a full factorial grid. The random seed controls the deterministic permutation search. Inspect the generated correlation structure before using the design for scientific inference.
 
 If all active parameters are fixed, the application generates one unique experiment, even if a larger experiment count was requested. The generation manifest records the requested and actual counts.
 
