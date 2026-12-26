@@ -28,7 +28,7 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
    pip install -r requirements.txt
    ```
 
-6. Set a unique application password before first launch. For one account, in PowerShell for the current session:
+6. Set a unique application password before first launch. For interactive development, you can set it in the current PowerShell session:
 
    ```powershell
    $env:SDL_PASSWORD = "replace-with-a-unique-password-at-least-12-characters"
@@ -46,7 +46,17 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
 
 8. Run `run_windows.bat` and open the configured address. The tracked configuration defaults to localhost. To expose the app on a network, set up HTTPS through a trusted reverse proxy, restrict network access, and enable secure session cookies.
 
-For a hidden background process and automatic startup at Windows sign-in, see [WINDOWS_BACKGROUND_TUTORIAL.md](WINDOWS_BACKGROUND_TUTORIAL.md).
+For a hidden background process and automatic startup at Windows sign-in, run `set_password_windows.ps1` once as the scheduled-task Windows user. It stores the password encrypted with Windows DPAPI. Then follow [WINDOWS_BACKGROUND_TUTORIAL.md](WINDOWS_BACKGROUND_TUTORIAL.md).
+
+### Updating an existing installation
+
+The app now keeps SQLite on the application PC. **Before starting the updated app for the first time**, stop the old app and copy its existing database into the new local database location with:
+
+```powershell
+.\\.venv\\Scripts\\python.exe .\\migrate_database.py "\\\\SERVER\\SHARE\\path\\to\\old-campaigns.db"
+```
+
+Use the real old database path. The migration tool preserves any existing local database as a `.before-migration` safety copy and never deletes the source database. Keep the old database backup and campaign share intact until you verify the dashboard and campaign pages.
 
 ## Creating a campaign
 
@@ -136,7 +146,7 @@ The selected target elements retain their selection order. Sulfur (`S`) and oxyg
 | Sulfurization + Oxidation | `SULF-OX` |
 | No post-processing | `ASDEP` |
 
-The UTC creation timestamp is persisted in the campaign YAML and reused when the campaign is reopened or edited. The campaign ID is a readable `CMP_<campaign-name>` identifier. A campaign folder name is fixed at creation; editing the campaign does not rename its folder or change its descriptive campaign identity. Existing campaigns continue using the storage path already recorded in the database.
+The UTC creation timestamp is persisted in the campaign YAML. The campaign ID is a readable `CMP_<campaign-name>` identifier. Campaign folders and definitions are immutable after creation. Existing campaigns continue using the storage path already recorded in the database.
 
 ### Descriptive experiment name
 
@@ -202,7 +212,7 @@ A campaign storage directory has the following general structure:
 - `generation_manifest.yaml` maps each stable `experiment_id` to its descriptive name, directory, and setup filename, in addition to generation and parameter-ranking metadata.
 - `analysis/` contains the sampled parameter table and plots. Each sampled numeric parameter has its own plot; an experiment-space plot is also produced when at least two numeric parameters are available.
 
-Do not generate a second experiment set in the same campaign folder without first archiving or removing the previous experiment folders. Generation stops if any experiment directories are already present, including folders from the previous `EXP_xxxx` layout. Existing experiment folders are deliberately not overwritten. Existing campaigns retain the storage path already recorded in the database; only newly created campaigns use descriptive campaign-folder names.
+Each immutable campaign is intended to have one generated experiment set. Generation stops if experiment directories already exist; do not manually delete or overwrite them. If the experimental design must change, create a new campaign. Existing campaigns retain the storage path already recorded in the database; only newly created campaigns use descriptive campaign-folder names.
 
 ## Characterization options
 
@@ -243,7 +253,7 @@ Tests cover campaign serialization, experiment generation, naming metadata, and 
 - SQLite is always kept on the Campaign Manager host's local disk. Set `database_backup_path` in `config/app_config.local.yaml` to a backup file on the shared storage. The application uses SQLite's online backup API after campaign create/edit operations and atomically replaces the backup file. Do not place the live SQLite database on SMB/NFS.
 - `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
 - Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
-- Plotly HTML files embed their JavaScript and can be opened without internet access.
+- Plotly HTML files share one local JavaScript bundle per campaign and can be opened without internet access.
 - Configure `parameter_limits` in `config/options.yaml` from the validated equipment operating envelopes. The public example deliberately leaves maximums unset, which blocks use until configured.
 
 
