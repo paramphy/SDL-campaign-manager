@@ -454,24 +454,38 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
     return manifest
 
 
-def create_calphad_request(master: dict, campaign_dir: Path):
-    """Create exactly one request per campaign-definition version hash."""
+def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool = False):
+    """Create or retry one CALPHAD request per campaign-definition content hash."""
     import hashlib
+    import platform
+
     definition = yaml.safe_dump(master, sort_keys=True).encode("utf-8")
     digest = hashlib.sha256(definition).hexdigest()
     folder = Path(campaign_dir) / "calphad"
     folder.mkdir(parents=True, exist_ok=True)
     status_path = folder / "status.json"
+    request_path = folder / "request.yaml"
+    request_id = f"CALPHAD_{master['campaign']['id']}_{digest[:12]}"
+
+    old = {}
     if status_path.exists():
         try:
             old = json.loads(status_path.read_text(encoding="utf-8"))
-            if old.get("definition_sha256") == digest:
-                return old
-        except Exception:
-            pass
+        except (OSError, ValueError):
+            old = {}
+    same_request = (
+        old.get("definition_sha256") == digest
+        or old.get("request_id") == request_id
+    )
+    if same_request and not force_retry:
+        # A matching completed or active request must never be resubmitted.
+        if old.get("status") in {"submitted", "running", "completed"}:
+            return old
+
     request = {
-        "request_id": f"CALPHAD_{master['campaign']['id']}_{digest[:12]}",
-        "campaign_id": master["campaign"]["id"], "definition_sha256": digest,
+        "request_id": request_id,
+        "campaign_id": master["campaign"]["id"],
+        "definition_sha256": digest,
         "elements": master.get("materials", {}).get("elements", []),
         "stoichiometry_ranges": master.get("experiment_design", {}).get("parameters", {}),
         "phase_generation": master.get("computational", {}).get("phase_generation", {"enabled": False}),
@@ -481,18 +495,37 @@ def create_calphad_request(master: dict, campaign_dir: Path):
         "scope": "campaign_definition_only; not per experiment",
         "expected_outputs": ["phase list", "Gibbs energy by phase", "solver metadata"],
     }
-    (folder / "request.yaml").write_text(yaml.safe_dump(request, sort_keys=False), encoding="utf-8")
-    status = {"status": "queued", "definition_sha256": digest, "request_id": request["request_id"],
-              "message": "Request written. Configure CALPHAD_COMMAND to execute a solver adapter."}
-    status_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+    request_path.write_text(yaml.safe_dump(request, sort_keys=False), encoding="utf-8")
+
+    def write_status(payload):
+        temporary = status_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(temporary, status_path)
+
     command = os.getenv("CALPHAD_COMMAND", "").strip()
-    if command:
-        args = shlex.split(command) + ["--request", str(folder / "request.yaml"), "--output", str(folder)]
-        try:
-            subprocess.Popen(args, cwd=str(Path(campaign_dir)))
-            status["status"] = "submitted"
-            status["message"] = "Submitted to configured CALPHAD adapter. Check solver output/status."
-        except Exception as exc:
-            status["status"] = "error"; status["message"] = str(exc)
-        status_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+    status = {
+        "status": "queued",
+        "definition_sha256": digest,
+        "request_id": request_id,
+        "message": "Request written. Configure CALPHAD_COMMAND to execute a solver adapter.",
+    }
+    if not command:
+        write_status(status)
+        return status
+
+    if os.name == "nt":
+        args = [part.strip('"') for part in shlex.split(command, posix=False)]
+    else:
+        args = shlex.split(command, posix=True)
+    args += ["--request", str(request_path.resolve()), "--output", str(folder.resolve())]
+
+    # Publish submitted before starting the child. The child may immediately
+    # publish running/completed; the parent must not overwrite that newer state.
+    status.update({"status": "submitted", "message": "Submitted to configured CALPHAD adapter."})
+    write_status(status)
+    try:
+        subprocess.Popen(args, cwd=str(Path(campaign_dir)))
+    except Exception as exc:
+        status.update({"status": "error", "message": str(exc)})
+        write_status(status)
     return status
