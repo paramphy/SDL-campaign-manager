@@ -30,14 +30,32 @@ OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
 
 
-USERNAME = os.getenv("SDL_USERNAME", "SDL")
-PASSWORD = os.getenv("SDL_PASSWORD", "SDL")
+USERNAME = os.getenv("SDL_USERNAME", "SDL").strip()
+PASSWORD = os.getenv("SDL_PASSWORD", "")
+if len(PASSWORD) < 12 or PASSWORD.lower() in {"sdl", "password", "changeme", "changeme123"}:
+    raise RuntimeError(
+        "Refusing to start: set SDL_PASSWORD to a unique password of at least 12 characters."
+    )
 salt = secrets.token_bytes(16)
 PASSWORD_HASH = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, 310000)
+_LOGIN_FAILURES = {}
+_LOGIN_LOCK_SECONDS = 600
+_LOGIN_MAX_FAILURES = 5
 
 def verify_password(candidate):
     digest = hashlib.pbkdf2_hmac("sha256", candidate.encode(), salt, 310000)
     return hmac.compare_digest(digest, PASSWORD_HASH)
+
+def login_is_limited(client_key):
+    failures = _LOGIN_FAILURES.get(client_key, [])
+    cutoff = datetime.now(timezone.utc).timestamp() - _LOGIN_LOCK_SECONDS
+    failures = [stamp for stamp in failures if stamp > cutoff]
+    _LOGIN_FAILURES[client_key] = failures
+    return len(failures) >= _LOGIN_MAX_FAILURES
+
+def record_login_failure(client_key):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    _LOGIN_FAILURES.setdefault(client_key, []).append(now_ts)
 
 def session_secret():
     env = os.getenv("SDL_SESSION_SECRET")
@@ -254,10 +272,18 @@ def login_page(request: Request):
 
 @app.post("/login", response_class=HTMLResponse)
 async def login(request: Request):
+    client_key = request.client.host if request.client else "unknown"
+    if login_is_limited(client_key):
+        return render(request, "login.html",
+                      error="Too many failed attempts. Try again in 10 minutes.",
+                      status_code=429)
     f = await request.form()
-    if f.get("username") == USERNAME and verify_password(str(f.get("password",""))):
-        request.session.clear(); request.session["user"] = USERNAME
+    if hmac.compare_digest(str(f.get("username", "")), USERNAME) and verify_password(str(f.get("password", ""))):
+        _LOGIN_FAILURES.pop(client_key, None)
+        request.session.clear()
+        request.session["user"] = USERNAME
         return RedirectResponse("/",303)
+    record_login_failure(client_key)
     return render(request,"login.html",error="Incorrect username or password.",status_code=401)
 
 @app.post("/logout")
@@ -286,20 +312,16 @@ async def preview_campaign_naming(request: Request):
     form = await request.form()
     try:
         cfg = form_to_config(form)
-        with tempfile.TemporaryDirectory(prefix="sdl_naming_preview_") as temporary:
-            manifest = generate_experiments(
-                cfg, Path(temporary),
-                int(cfg["experiment_design"]["number_of_experiments"]),
-                cfg["experiment_design"].get("random_seed"),
-            )
+        from app.experiment_generation import preview_experiment_names
+        preview = preview_experiment_names(cfg)
         return JSONResponse({
             "campaign_name": cfg["campaign"]["name"],
             "process_code": cfg["campaign"]["process_code"],
             "created_at": cfg["campaign"]["created_at"],
-            "experiment_names": manifest.get("experiment_names", []),
-            "parameter_ranking": manifest.get("naming", {}).get("parameter_ranking", []),
-            "selected_parameters": manifest.get("naming", {}).get("selected_parameters", []),
-            "number_of_experiments": manifest["number_of_experiments"],
+            "experiment_names": preview["experiment_names"],
+            "parameter_ranking": preview["parameter_ranking"],
+            "selected_parameters": preview["selected_parameters"],
+            "number_of_experiments": preview["number_of_experiments"],
         })
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
