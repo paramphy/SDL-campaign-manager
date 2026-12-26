@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from app.experiment_generation import generate_experiments, preview_experiment_names, _linear_grid_samples
+from app.experiment_generation import generate_experiments, preview_experiment_names, _linear_grid_samples, create_calphad_request
 
 
 def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_path: Path):
@@ -179,3 +179,25 @@ def test_fixed_elements_are_included_in_composition_normalization(tmp_path: Path
     html = ternary.read_text(encoding="utf-8")
     assert "Sn coefficient" in html
     assert "Sn total atomic fraction" in html
+
+
+
+def test_calphad_same_definition_keeps_completed_request(tmp_path: Path, monkeypatch):
+    import json
+
+    monkeypatch.delenv("CALPHAD_COMMAND", raising=False)
+    master = {
+        "campaign": {"id": "calphad-test"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {"parameters": {}},
+        "computational": {"calphad": {"enabled": True}},
+    }
+    first = create_calphad_request(master, tmp_path)
+    assert first["status"] == "queued"
+    status_path = tmp_path / "calphad" / "status.json"
+    completed = dict(first, status="completed", message="Finished")
+    status_path.write_text(json.dumps(completed), encoding="utf-8")
+
+    second = create_calphad_request(master, tmp_path)
+    assert second["status"] == "completed"
+    assert second["definition_sha256"] == first["definition_sha256"]
