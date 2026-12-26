@@ -21,3 +21,8 @@ def test_login_attempts_are_throttled():
         assert response.status_code == 401
     response = client.post("/login", data={"username": "SDL", "password": "wrong"})
     assert response.status_code == 429
+
+def test_campaign_edit_routes_are_removed():
+    client = TestClient(app)
+    response = client.get("/campaigns/example/edit", follow_redirects=False)
+    assert response.status_code == 404
