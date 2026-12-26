@@ -240,7 +240,7 @@ Tests cover campaign serialization, experiment generation, naming metadata, and 
 ## Security, storage and deployment notes
 
 - The tracked `config/app_config.yaml` is a safe example. Put site-specific storage paths in the ignored `config/app_config.local.yaml`; never commit internal network paths. The app and launchers both read the local override.
-- SQLite is always kept on the Campaign Manager host's local disk. Back up `data/campaigns.db` to the shared storage using a scheduled, consistent backup procedure; do not place the live SQLite database on SMB/NFS.
+- SQLite is always kept on the Campaign Manager host's local disk. Set `database_backup_path` in `config/app_config.local.yaml` to a backup file on the shared storage. The application uses SQLite's online backup API after campaign create/edit operations and atomically replaces the backup file. Do not place the live SQLite database on SMB/NFS.
 - `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
 - Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
 - Plotly HTML files embed their JavaScript and can be opened without internet access.
