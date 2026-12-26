@@ -131,7 +131,7 @@ def preview_experiment_names(master: dict):
             "selected_parameters": ranking[:2], "number_of_experiments": n_samples}
 
 
-def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: int | None = None):
+def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: int | None = None, campaign_version: int | None = None):
     if not isinstance(n_samples, int) or not 1 <= n_samples <= 10000:
         raise ValueError("Number of experiments must be between 1 and 10,000.")
     mats = master.get("materials", {})
@@ -251,7 +251,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
             "synthesis": {"deposition": deposition_output,
                           "post_processing": post},
             "characterization": master.get("characterization", []),
-            "campaign_definition": "../../campaign_master.yaml",
+            "campaign_version": campaign_version,
+            "campaign_definition": (f"../../versions/v{campaign_version:03d}/experiment_setup.yaml" if campaign_version else "../../campaign_master.yaml"),
         }
         experiment_payloads.append(exp)
         row = {"experiment_id": exp["experiment_id"], **values,
@@ -440,6 +441,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 
     manifest = {"campaign_id": master["campaign"]["id"],
                 "campaign_name": master.get("campaign", {}).get("name"),
+                "campaign_version": campaign_version,
                 "number_of_experiments": n_samples,
                 "experiments": experiment_mapping,
                 "requested_number_of_experiments": requested_samples,
