@@ -383,7 +383,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     composition_plot,
                     x=first,
                     y=second,
-                    hover_data=[f"{element_labels[key]} coefficient" for key in varied_stoichiometry],
+                    hover_data=[f"{element_labels[key]} coefficient" for key in all_stoichiometry],
                     hover_name="experiment_id",
                     labels={
                         first: f"{element_labels[first]} atomic fraction",
