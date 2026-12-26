@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings
+import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings, json
 
 import yaml
 from fastapi import FastAPI, Request, HTTPException
@@ -38,21 +38,37 @@ OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
 
 
-USERNAME = os.getenv("SDL_USERNAME", "SDL").strip()
-PASSWORD = os.getenv("SDL_PASSWORD", "")
-if len(PASSWORD) < 12 or PASSWORD.lower() in {"sdl", "password", "changeme", "changeme123"}:
+_users_json = os.getenv("SDL_USERS_JSON", "").strip()
+if _users_json:
+    try:
+        _plain_users = json.loads(_users_json)
+    except ValueError as exc:
+        raise RuntimeError("SDL_USERS_JSON must be a JSON object mapping usernames to passwords.") from exc
+    if not isinstance(_plain_users, dict) or not _plain_users:
+        raise RuntimeError("SDL_USERS_JSON must contain at least one user.")
+else:
+    _plain_users = {os.getenv("SDL_USERNAME", "SDL").strip(): os.getenv("SDL_PASSWORD", "")}
+if any(not username or len(password) < 12 or password.lower() in {"sdl", "password", "changeme", "changeme123"}
+       for username, password in _plain_users.items()):
     raise RuntimeError(
-        "Refusing to start: set SDL_PASSWORD to a unique password of at least 12 characters."
+        "Refusing to start: configure SDL_USERS_JSON or SDL_PASSWORD with unique passwords of at least 12 characters."
     )
-salt = secrets.token_bytes(16)
-PASSWORD_HASH = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, 310000)
+PASSWORD_HASHES = {}
+for _username, _password in _plain_users.items():
+    _salt = secrets.token_bytes(16)
+    PASSWORD_HASHES[_username] = (_salt, hashlib.pbkdf2_hmac("sha256", _password.encode(), _salt, 310000))
 _LOGIN_FAILURES = {}
 _LOGIN_LOCK_SECONDS = 600
 _LOGIN_MAX_FAILURES = 5
 
-def verify_password(candidate):
+def verify_password(username, candidate):
+    if username not in PASSWORD_HASHES:
+        # Perform a dummy hash to reduce username-enumeration timing differences.
+        hashlib.pbkdf2_hmac("sha256", candidate.encode(), b"\0" * 16, 310000)
+        return False
+    salt, expected = PASSWORD_HASHES[username]
     digest = hashlib.pbkdf2_hmac("sha256", candidate.encode(), salt, 310000)
-    return hmac.compare_digest(digest, PASSWORD_HASH)
+    return hmac.compare_digest(digest, expected)
 
 def login_is_limited(client_key):
     failures = _LOGIN_FAILURES.get(client_key, [])
@@ -99,7 +115,7 @@ templates = Jinja2Templates(directory=str(BASE / "app" / "templates"))
 templates.env.globals["element_category"] = element_category
 
 def is_logged(request):
-    return request.session.get("user") == USERNAME
+    return request.session.get("user") in PASSWORD_HASHES
 
 def login_required(request):
     if not is_logged(request):
@@ -292,10 +308,11 @@ async def login(request: Request):
                       error="Too many failed attempts. Try again in 10 minutes.",
                       status_code=429)
     f = await request.form()
-    if hmac.compare_digest(str(f.get("username", "")), USERNAME) and verify_password(str(f.get("password", ""))):
+    username = str(f.get("username", "")).strip()
+    if verify_password(username, str(f.get("password", ""))):
         _LOGIN_FAILURES.pop(client_key, None)
         request.session.clear()
-        request.session["user"] = USERNAME
+        request.session["user"] = username
         return RedirectResponse("/",303)
     record_login_failure(client_key)
     return render(request,"login.html",error="Incorrect username or password.",status_code=401)
@@ -425,14 +442,48 @@ async def edit(request: Request,cid:str):
         if duplicate: raise ValueError("Another campaign already uses this generated name. Keep the current campaign name or use a distinct material/process combination.")
         with db() as c:
             current=c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()["latest_version"]
-        version=int(current)+1; text=yaml_text(cfg); folder,vf=save_yaml(cid,version,text,folder=Path(campaign["storage_path"])); atomic_write(folder / "campaign_master.yaml", text); atomic_write(folder / "experiment_setup.yaml", text); timestamp=now()
-        if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
-        with db() as c:
-            cur=c.execute("UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? WHERE campaign_id=? AND latest_version=?",
-              (cfg["campaign"]["name"],timestamp,version,cid,current))
-            if cur.rowcount != 1: raise RuntimeError("Another save occurred. Reload and try again.")
-            c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
-              (cid,version,timestamp,request.session["user"],str(vf)))
+        version = int(current) + 1
+        text = yaml_text(cfg)
+        folder = Path(campaign["storage_path"])
+        master_path = folder / "campaign_master.yaml"
+        latest_path = folder / "experiment_setup.yaml"
+        previous_master = master_path.read_text(encoding="utf-8") if master_path.exists() else None
+        previous_latest = latest_path.read_text(encoding="utf-8") if latest_path.exists() else None
+        folder, vf = save_yaml(cid, version, text, folder=folder)
+        timestamp = now()
+        try:
+            # Files are staged before the DB transaction; root copies are updated
+            # inside it. On any failure restore the old copies and remove the
+            # uncommitted version directory so the next save can proceed.
+            with db() as c:
+                cur = c.execute(
+                    "UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? "
+                    "WHERE campaign_id=? AND latest_version=?",
+                    (cfg["campaign"]["name"], timestamp, version, cid, current),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("Another save occurred. Reload and try again.")
+                c.execute(
+                    "INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
+                    (cid, version, timestamp, request.session["user"], str(vf)),
+                )
+                atomic_write(master_path, text)
+                atomic_write(latest_path, text)
+        except Exception:
+            if previous_master is not None:
+                atomic_write(master_path, previous_master)
+            if previous_latest is not None:
+                atomic_write(latest_path, previous_latest)
+            if vf.exists():
+                vf.unlink()
+            raise
+        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
+            try:
+                create_calphad_request(cfg, folder)
+            except Exception:
+                # Campaign persistence must not be rolled back by an optional
+                # external computation request.
+                pass
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
         import yaml as y
