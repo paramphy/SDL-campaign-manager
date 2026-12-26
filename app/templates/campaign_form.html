@@ -230,33 +230,8 @@
 </form>
 {% if form_values is defined and form_values %}
 <script>
-(() => {
-  const submitted = {{ form_values|tojson }};
-  const form = document.getElementById("campaign-form");
-  if (!form) return;
-  const restore = () => {
-    for (const [name, raw] of Object.entries(submitted)) {
-      const controls = Array.from(form.querySelectorAll("[name]")).filter(el => el.name === name);
-      for (const el of controls) {
-        if (el.type === "checkbox") {
-          el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
-        } else if (el.type === "radio") {
-          el.checked = String(raw) === el.value;
-        } else if (raw !== null && raw !== undefined) {
-          el.value = String(raw);
-        }
-      }
-    }
-  };
-  restore();
-  const observer = new MutationObserver(() => restore());
-  observer.observe(form, {childList: true, subtree: true});
-  setTimeout(() => {
-    restore();
-    form.dispatchEvent(new Event("input", {bubbles: true}));
-    form.dispatchEvent(new Event("change", {bubbles: true}));
-  }, 500);
-})();
+  // app.js builds the dynamic parameter controls on DOMContentLoaded.
+  // Keep submitted values available for its one-time restoration pass.
+  window.__SDL_SUBMITTED_FORM = {{ form_values|tojson }};
 </script>
-{% endif %}
-{% endblock %}
+{% endif %}{% endblock %}
