@@ -8,13 +8,13 @@ PROCESS_CODES = {"Sulfurization": "SULF", "Oxidation": "OX", "Annealing": "ANN"}
 PARAMETER_FORMATS = {
     "temperature_c": ("T", "C", "RTP temperature"),
     "duration_min": ("t", "m", "RTP duration"),
-    "thickness_AD": ("D", "nm", "Deposition thickness"),
+    "thickness_AD": ("D", "AD", "Deposition thickness / areal density"),
     "pressure_mTorr": ("P", "mT", "Sputtering pressure"),
-    "rate_%": ("R", "%", "Deposition rate"),
+    "rate_%": ("R", "pct", "Deposition rate"),
     "gas_pressure_hPa": ("GP", "hPa", "RTP gas pressure"),
     "ramp_C_per_min": ("RR", "Cpm", "RTP ramp rate"),
     "cooling_rate_c_per_min": ("CR", "Cpm", "Cooling rate"),
-    "quench_at_percent": ("Q", "%", "Quench threshold"),
+    "quench_at_percent": ("Q", "pct", "Quench threshold"),
 }
 
 

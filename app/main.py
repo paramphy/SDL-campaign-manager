@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math
+import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings, json
 
 import yaml
 from fastapi import FastAPI, Request, HTTPException
@@ -24,20 +24,62 @@ if not CFG_PATH.exists():
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CFG_PATH.write_text(yaml.safe_dump(DEFAULT_CFG, sort_keys=False), encoding="utf-8")
 CFG = {**DEFAULT_CFG, **(yaml.safe_load(CFG_PATH.read_text(encoding="utf-8")) or {})}
-DB = str(CFG["database_path"])
+LOCAL_CFG_PATH = BASE / "config" / "app_config.local.yaml"
+if LOCAL_CFG_PATH.exists():
+    CFG.update(yaml.safe_load(LOCAL_CFG_PATH.read_text(encoding="utf-8")) or {})
+_configured_db = str(CFG["database_path"])
+if _configured_db.startswith(("\\\\", "//")):
+    warnings.warn("SQLite database_path points to a network share; using local data/campaigns.db instead.", RuntimeWarning)
+    DB = str(BASE / "data" / "campaigns.db")
+else:
+    DB = _configured_db
 STORAGE = str(CFG["storage_root"])
 OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
 
 
-USERNAME = os.getenv("SDL_USERNAME", "SDL")
-PASSWORD = os.getenv("SDL_PASSWORD", "SDL")
-salt = secrets.token_bytes(16)
-PASSWORD_HASH = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, 310000)
+_users_json = os.getenv("SDL_USERS_JSON", "").strip()
+if _users_json:
+    try:
+        _plain_users = json.loads(_users_json)
+    except ValueError as exc:
+        raise RuntimeError("SDL_USERS_JSON must be a JSON object mapping usernames to passwords.") from exc
+    if not isinstance(_plain_users, dict) or not _plain_users:
+        raise RuntimeError("SDL_USERS_JSON must contain at least one user.")
+else:
+    _plain_users = {os.getenv("SDL_USERNAME", "SDL").strip(): os.getenv("SDL_PASSWORD", "")}
+if any(not username or len(password) < 12 or password.lower() in {"sdl", "password", "changeme", "changeme123"}
+       for username, password in _plain_users.items()):
+    raise RuntimeError(
+        "Refusing to start: configure SDL_USERS_JSON or SDL_PASSWORD with unique passwords of at least 12 characters."
+    )
+PASSWORD_HASHES = {}
+for _username, _password in _plain_users.items():
+    _salt = secrets.token_bytes(16)
+    PASSWORD_HASHES[_username] = (_salt, hashlib.pbkdf2_hmac("sha256", _password.encode(), _salt, 310000))
+_LOGIN_FAILURES = {}
+_LOGIN_LOCK_SECONDS = 600
+_LOGIN_MAX_FAILURES = 5
 
-def verify_password(candidate):
+def verify_password(username, candidate):
+    if username not in PASSWORD_HASHES:
+        # Perform a dummy hash to reduce username-enumeration timing differences.
+        hashlib.pbkdf2_hmac("sha256", candidate.encode(), b"\0" * 16, 310000)
+        return False
+    salt, expected = PASSWORD_HASHES[username]
     digest = hashlib.pbkdf2_hmac("sha256", candidate.encode(), salt, 310000)
-    return hmac.compare_digest(digest, PASSWORD_HASH)
+    return hmac.compare_digest(digest, expected)
+
+def login_is_limited(client_key):
+    failures = _LOGIN_FAILURES.get(client_key, [])
+    cutoff = datetime.now(timezone.utc).timestamp() - _LOGIN_LOCK_SECONDS
+    failures = [stamp for stamp in failures if stamp > cutoff]
+    _LOGIN_FAILURES[client_key] = failures
+    return len(failures) >= _LOGIN_MAX_FAILURES
+
+def record_login_failure(client_key):
+    now_ts = datetime.now(timezone.utc).timestamp()
+    _LOGIN_FAILURES.setdefault(client_key, []).append(now_ts)
 
 def session_secret():
     env = os.getenv("SDL_SESSION_SECRET")
@@ -54,6 +96,26 @@ def db():
     c = sqlite3.connect(DB, timeout=30)
     c.row_factory = sqlite3.Row
     return c
+
+
+def backup_database():
+    """Create a consistent SQLite backup at the configured backup destination."""
+    destination = CFG.get("database_backup_path")
+    if not destination:
+        return
+    target = Path(destination).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        with sqlite3.connect(DB, timeout=30) as source, sqlite3.connect(str(temporary)) as backup:
+            source.backup(backup)
+        os.replace(temporary, target)
+    except Exception as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        warnings.warn(f"SQLite backup failed: {exc}", RuntimeWarning)
 
 with db() as c:
     c.execute("""CREATE TABLE IF NOT EXISTS campaigns(
@@ -73,7 +135,7 @@ templates = Jinja2Templates(directory=str(BASE / "app" / "templates"))
 templates.env.globals["element_category"] = element_category
 
 def is_logged(request):
-    return request.session.get("user") == USERNAME
+    return request.session.get("user") in PASSWORD_HASHES
 
 def login_required(request):
     if not is_logged(request):
@@ -118,15 +180,20 @@ def atomic_write(path: Path, text: str):
         raise
 
 def save_yaml(cid, version, text, folder=None):
-    # Existing campaigns keep their recorded storage path. New campaigns pass
-    # their descriptive-name folder explicitly.
+    # The database latest_version is authoritative. A version directory that
+    # exists above that number is an orphan from an interrupted previous save.
     folder = Path(folder) if folder is not None else campaign_path(cid)
     version_file = folder / "versions" / f"v{version:03d}" / "experiment_setup.yaml"
-    latest_file = folder / "experiment_setup.yaml"
     if version_file.exists():
-        raise FileExistsError("That version already exists; reload the campaign.")
+        with db() as c:
+            committed = c.execute(
+                "SELECT 1 FROM versions WHERE campaign_id=? AND version=?",
+                (cid, version),
+            ).fetchone()
+        if committed:
+            raise FileExistsError("That version is already committed; reload the campaign.")
+        version_file.unlink()
     atomic_write(version_file, text)
-    atomic_write(latest_file, text)
     return folder, version_file
 
 def form_to_config(f):
@@ -150,6 +217,23 @@ def form_to_config(f):
         try: v=float(raw)
         except ValueError: raise ValueError(f"{label} must be numeric.")
         if not math.isfinite(v) or v<=0: raise ValueError(f"{label} must be positive and finite.")
+        parameter_key = k
+        for suffix in ("_lower", "_upper", "_value"):
+            if parameter_key.endswith(suffix):
+                parameter_key = parameter_key[:-len(suffix)]
+                break
+        limit_config = OPTIONS.get("parameter_limits", {})
+        limits = limit_config.get(
+            parameter_key,
+            limit_config.get("stoichiometry_default") if parameter_key.startswith("stoichiometry_") else None,
+        )
+        if not isinstance(limits, dict) or limits.get("min") is None or limits.get("max") is None:
+            raise ValueError(f"Validated physical limits for {parameter_key} are not configured in config/options.yaml.")
+        lower, upper = float(limits["min"]), float(limits["max"])
+        if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
+            raise ValueError(f"Invalid configured physical limits for {parameter_key}.")
+        if not lower <= v <= upper:
+            raise ValueError(f"{label} must be between {lower:g} and {upper:g} (configured physical limits).")
         return v
     params={}
     def add_parameter(key, label):
@@ -254,10 +338,19 @@ def login_page(request: Request):
 
 @app.post("/login", response_class=HTMLResponse)
 async def login(request: Request):
+    client_key = request.client.host if request.client else "unknown"
+    if login_is_limited(client_key):
+        return render(request, "login.html",
+                      error="Too many failed attempts. Try again in 10 minutes.",
+                      status_code=429)
     f = await request.form()
-    if f.get("username") == USERNAME and verify_password(str(f.get("password",""))):
-        request.session.clear(); request.session["user"] = USERNAME
+    username = str(f.get("username", "")).strip()
+    if verify_password(username, str(f.get("password", ""))):
+        _LOGIN_FAILURES.pop(client_key, None)
+        request.session.clear()
+        request.session["user"] = username
         return RedirectResponse("/",303)
+    record_login_failure(client_key)
     return render(request,"login.html",error="Incorrect username or password.",status_code=401)
 
 @app.post("/logout")
@@ -286,20 +379,16 @@ async def preview_campaign_naming(request: Request):
     form = await request.form()
     try:
         cfg = form_to_config(form)
-        with tempfile.TemporaryDirectory(prefix="sdl_naming_preview_") as temporary:
-            manifest = generate_experiments(
-                cfg, Path(temporary),
-                int(cfg["experiment_design"]["number_of_experiments"]),
-                cfg["experiment_design"].get("random_seed"),
-            )
+        from app.experiment_generation import preview_experiment_names
+        preview = preview_experiment_names(cfg)
         return JSONResponse({
             "campaign_name": cfg["campaign"]["name"],
             "process_code": cfg["campaign"]["process_code"],
             "created_at": cfg["campaign"]["created_at"],
-            "experiment_names": manifest.get("experiment_names", []),
-            "parameter_ranking": manifest.get("naming", {}).get("parameter_ranking", []),
-            "selected_parameters": manifest.get("naming", {}).get("selected_parameters", []),
-            "number_of_experiments": manifest["number_of_experiments"],
+            "experiment_names": preview["experiment_names"],
+            "parameter_ranking": preview["parameter_ranking"],
+            "selected_parameters": preview["selected_parameters"],
+            "number_of_experiments": preview["number_of_experiments"],
         })
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -318,18 +407,21 @@ async def create(request: Request):
         folder = campaign_folder_path(name)
         if folder.exists():
             raise ValueError("A campaign folder with this descriptive name already exists. Reload the form to obtain a new timestamp.")
-        text=yaml_text(cfg); folder, vf=save_yaml(cid,1,text,folder=folder); atomic_write(folder / "campaign_master.yaml", text); timestamp=cfg["campaign"]["created_at"]
+        text=yaml_text(cfg); folder, vf=save_yaml(cid,1,text,folder=folder); atomic_write(folder / "campaign_master.yaml", text); atomic_write(folder / "experiment_setup.yaml", text); timestamp=cfg["campaign"]["created_at"]
         if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
         with db() as c:
             c.execute("INSERT INTO campaigns VALUES(?,?,?,?,?,?,?)",
                       (cid,name,request.session["user"],timestamp,timestamp,1,str(folder)))
             c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
                       (cid,1,timestamp,request.session["user"],str(vf)))
+        backup_database()
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
+        form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
+                       for key in f.keys()}
         return render(request,"campaign_form.html",mode="new",campaign=None,data={},
           selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",now()),options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form=f)
+          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
 
 @app.get("/campaigns/{cid}", response_class=HTMLResponse)
 def detail(request: Request,cid:str):
@@ -387,19 +479,63 @@ async def edit(request: Request,cid:str):
         if duplicate: raise ValueError("Another campaign already uses this generated name. Keep the current campaign name or use a distinct material/process combination.")
         with db() as c:
             current=c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()["latest_version"]
-        version=int(current)+1; text=yaml_text(cfg); folder,vf=save_yaml(cid,version,text,folder=Path(campaign["storage_path"])); atomic_write(folder / "campaign_master.yaml", text); timestamp=now()
-        if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
-        with db() as c:
-            cur=c.execute("UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? WHERE campaign_id=? AND latest_version=?",
-              (cfg["campaign"]["name"],timestamp,version,cid,current))
-            if cur.rowcount != 1: raise RuntimeError("Another save occurred. Reload and try again.")
-            c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
-              (cid,version,timestamp,request.session["user"],str(vf)))
+        version = int(current) + 1
+        text = yaml_text(cfg)
+        folder = Path(campaign["storage_path"])
+        master_path = folder / "campaign_master.yaml"
+        latest_path = folder / "experiment_setup.yaml"
+        previous_master = master_path.read_text(encoding="utf-8") if master_path.exists() else None
+        previous_latest = latest_path.read_text(encoding="utf-8") if latest_path.exists() else None
+        folder, vf = save_yaml(cid, version, text, folder=folder)
+        timestamp = now()
+        try:
+            # Files are staged before the DB transaction; root copies are updated
+            # inside it. On any failure restore the old copies and remove the
+            # uncommitted version directory so the next save can proceed.
+            with db() as c:
+                cur = c.execute(
+                    "UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? "
+                    "WHERE campaign_id=? AND latest_version=?",
+                    (cfg["campaign"]["name"], timestamp, version, cid, current),
+                )
+                if cur.rowcount != 1:
+                    raise RuntimeError("Another save occurred. Reload and try again.")
+                c.execute(
+                    "INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
+                    (cid, version, timestamp, request.session["user"], str(vf)),
+                )
+                atomic_write(master_path, text)
+                atomic_write(latest_path, text)
+        except Exception:
+            if previous_master is not None:
+                atomic_write(master_path, previous_master)
+            if previous_latest is not None:
+                atomic_write(latest_path, previous_latest)
+            with db() as c:
+                committed = c.execute(
+                    "SELECT 1 FROM versions WHERE campaign_id=? AND version=?",
+                    (cid, version),
+                ).fetchone()
+            if not committed and vf.exists():
+                vf.unlink()
+            raise
+        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
+            try:
+                create_calphad_request(cfg, folder)
+            except Exception:
+                # Campaign persistence must not be rolled back by an optional
+                # external computation request.
+                pass
+        backup_database()
         return RedirectResponse(f"/campaigns/{cid}",303)
     except Exception as e:
-        return render(request,"campaign_form.html",mode="edit",campaign=campaign,data={},
+        import yaml as y
+        saved_data = y.safe_load((Path(campaign["storage_path"]) / "experiment_setup.yaml").read_text(encoding="utf-8")) or {}
+        form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
+                       for key in f.keys()}
+        return render(request,"campaign_form.html",mode="edit",campaign=campaign,data=saved_data,
           selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",campaign["created_at"]),preserve_campaign_name=f.get("preserve_campaign_name")=="true",options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form=f)
+          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
 
 @app.post("/campaigns/{cid}/generate-experiments")
 async def generate_campaign_experiments(request: Request, cid: str):
@@ -411,7 +547,12 @@ async def generate_campaign_experiments(request: Request, cid: str):
     if not master_path.exists(): master_path=folder/"experiment_setup.yaml"
     master=yaml.safe_load(master_path.read_text(encoding="utf-8")) or {}
     try:
-        manifest=generate_experiments(master,folder,int(master.get("experiment_design",{}).get("number_of_experiments",0)),master.get("experiment_design",{}).get("random_seed"))
+        with db() as c:
+            campaign_version = c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?", (cid,)).fetchone()["latest_version"]
+        manifest=generate_experiments(master, folder,
+            int(master.get("experiment_design",{}).get("number_of_experiments",0)),
+            master.get("experiment_design",{}).get("random_seed"),
+            campaign_version=campaign_version)
         master.setdefault("naming", {})["parameter_ranking"] = manifest.get("naming", {}).get("parameter_ranking", [])
         master["naming"]["selected_parameters"] = manifest.get("naming", {}).get("selected_parameters", [])
         master["naming"]["process_code"] = manifest.get("naming", {}).get("process_code", master.get("campaign", {}).get("process_code", "ASDEP"))
@@ -431,6 +572,26 @@ def run_campaign_calphad(request: Request, cid: str):
     if not master.get("computational",{}).get("calphad",{}).get("enabled"): raise HTTPException(400,"Enable CALPHAD in the campaign definition first.")
     create_calphad_request(master,folder)
     return RedirectResponse(f"/campaigns/{cid}",303)
+
+@app.post("/campaigns/{cid}/retry-calphad")
+def retry_campaign_calphad(request: Request, cid: str):
+    login_required(request)
+    with db() as c:
+        campaign = c.execute("SELECT * FROM campaigns WHERE campaign_id=?", (cid,)).fetchone()
+    if not campaign:
+        raise HTTPException(404, "Campaign not found.")
+    if campaign["owner"] != request.session["user"]:
+        raise HTTPException(403, "Only the owner can retry CALPHAD.")
+    folder = Path(campaign["storage_path"])
+    master_path = folder / "campaign_master.yaml"
+    if not master_path.exists():
+        raise HTTPException(404, "Campaign definition not found.")
+    master = yaml.safe_load(master_path.read_text(encoding="utf-8")) or {}
+    if not master.get("computational", {}).get("calphad", {}).get("enabled"):
+        raise HTTPException(400, "Enable CALPHAD in the campaign definition first.")
+    create_calphad_request(master, folder, force_retry=True)
+    return RedirectResponse(f"/campaigns/{cid}", 303)
+
 
 @app.get("/campaigns/{cid}/plots/{filename}")
 def campaign_plot(request: Request, cid: str, filename: str):

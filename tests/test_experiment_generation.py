@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from app.experiment_generation import generate_experiments
+from app.experiment_generation import generate_experiments, preview_experiment_names, _linear_grid_samples, create_calphad_request
 
 
 def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_path: Path):
@@ -26,7 +26,7 @@ def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_pa
         },
         "characterization": [],
     }
-    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=7)
+    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=7, campaign_version=1)
     experiment_root = tmp_path / "experiments"
     assert manifest["number_of_experiments"] == 3
     assert manifest["naming"]["selected_parameters"][0]["parameter"] in {
@@ -48,7 +48,8 @@ def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_pa
         assert data["experiment_name"] == descriptive_name
         assert data["campaign_id"] == "test-campaign"
         assert data["campaign_name"] == "Cu_SULF_20261225T084500Z"
-        assert data["campaign_definition"] == "../../campaign_master.yaml"
+        assert data["campaign_definition"] == "../../versions/v001/experiment_setup.yaml"
+        assert data["campaign_version"] == 1
         assert descriptive_name.endswith(f"_{index:03d}")
         mapping = manifest["experiments"][index - 1]
         assert mapping["experiment_id"] == f"EXP_{index:04d}"
@@ -99,3 +100,104 @@ def test_generation_creates_composition_plots_for_two_three_and_four_varied_elem
 
         plots = campaign_dir / "analysis" / "plots"
         assert (plots / expected_plot).is_file()
+
+
+
+def test_preview_calculates_names_without_creating_files(tmp_path: Path):
+    master = {
+        "campaign": {"id": "preview", "name": "preview", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "number_of_experiments": 6,
+            "random_seed": 42,
+            "parameters": {
+                "thickness_AD": {"vary": True, "lower": 80.0, "upper": 120.0},
+                "pressure_mTorr": {"vary": True, "lower": 2.0, "upper": 10.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+    result = preview_experiment_names(master)
+    assert result["number_of_experiments"] == 6
+    assert len(result["experiment_names"]) == 6
+    assert not list(tmp_path.iterdir())
+
+
+def test_linear_grid_has_evenly_spaced_marginal_levels():
+    varied = [(f"p{i}", 0.0, 1.0) for i in range(6)]
+    unit = _linear_grid_samples(varied, 20, seed=123)
+    expected = __import__("numpy").linspace(0.0, 1.0, 20)
+    assert unit.shape == (20, 6)
+    for column in range(6):
+        assert __import__("numpy").allclose(sorted(unit[:, column]), expected)
+
+
+def test_percent_parameter_uses_url_safe_name_and_plot_filename(tmp_path: Path):
+    master = {
+        "campaign": {"id": "percent", "name": "percent", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "parameters": {"rate_%": {"vary": True, "lower": 1.0, "upper": 5.0}},
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+    manifest = generate_experiments(master, tmp_path, n_samples=3, seed=5)
+    assert all("%" not in name for name in manifest["experiment_names"])
+    assert (tmp_path / "analysis" / "plots" / "rate_pct.html").is_file()
+
+
+
+def test_fixed_elements_are_included_in_composition_normalization(tmp_path: Path):
+    elements = ["Cu", "Zn", "Sn"]
+    master = {
+        "campaign": {"id": "fixed-composition", "name": "fixed-composition", "process_code": "ASDEP"},
+        "materials": {"elements": elements},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "parameters": {
+                "stoichiometry_Cu": {"vary": True, "lower": 0.8, "upper": 1.2},
+                "stoichiometry_Zn": {"vary": True, "lower": 0.8, "upper": 1.2},
+                "stoichiometry_Sn": {"vary": False, "value": 8.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True, "setpoints": {"combi": True}},
+            "post_processing": {"enabled": False},
+        },
+    }
+    generate_experiments(master, tmp_path, n_samples=5, seed=17)
+    ternary = tmp_path / "analysis" / "plots" / "stoichiometry_ternary.html"
+    assert ternary.is_file()
+    html = ternary.read_text(encoding="utf-8")
+    assert "Sn coefficient" in html
+    assert "Sn total atomic fraction" in html
+
+
+
+def test_calphad_same_definition_keeps_completed_request(tmp_path: Path, monkeypatch):
+    import json
+
+    monkeypatch.delenv("CALPHAD_COMMAND", raising=False)
+    master = {
+        "campaign": {"id": "calphad-test"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {"parameters": {}},
+        "computational": {"calphad": {"enabled": True}},
+    }
+    first = create_calphad_request(master, tmp_path)
+    assert first["status"] == "queued"
+    status_path = tmp_path / "calphad" / "status.json"
+    completed = dict(first, status="completed", message="Finished")
+    status_path.write_text(json.dumps(completed), encoding="utf-8")
+
+    second = create_calphad_request(master, tmp_path)
+    assert second["status"] == "completed"
+    assert second["definition_sha256"] == first["definition_sha256"]

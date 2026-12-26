@@ -28,36 +28,110 @@ def _utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _linear_grid_samples(varied, n_samples: int):
-    """Return exactly n_samples points selected evenly from a balanced grid.
+def _linear_grid_samples(varied, n_samples: int, seed: int | None = None):
+    """Create a deterministic, marginally balanced linear-level design.
 
-    Each varied dimension receives the same number of evenly spaced levels,
-    m = ceil(n_samples ** (1 / dimensions)). The Cartesian grid therefore has
-    at least n_samples points. To avoid materialising a potentially enormous
-    Cartesian product, choose n_samples evenly distributed flat indices and
-    decode them into grid coordinates.
+    Every dimension receives n_samples evenly spaced levels. The order of
+    levels is permuted per dimension to reduce accidental pairwise correlation.
+    This is a balanced linear design, not a full factorial grid.
     """
     dimensions = len(varied)
     if dimensions == 0:
         return np.empty((n_samples, 0))
-    levels = max(2, math.ceil(n_samples ** (1.0 / dimensions)))
-    total = levels ** dimensions  # Python integers avoid overflow.
     if n_samples == 1:
-        flat_indices = [total // 2]
-    else:
-        flat_indices = [(i * (total - 1)) // (n_samples - 1) for i in range(n_samples)]
+        return np.full((1, dimensions), 0.5)
+    rng = np.random.default_rng(seed)
+    levels = np.linspace(0.0, 1.0, n_samples)
     unit = np.empty((n_samples, dimensions), dtype=float)
-    for row, flat in enumerate(flat_indices):
-        value = flat
-        digits = [0] * dimensions
-        for col in range(dimensions - 1, -1, -1):
-            digits[col] = value % levels
-            value //= levels
-        unit[row, :] = np.asarray(digits, dtype=float) / (levels - 1)
+    unit[:, 0] = levels
+    for col in range(1, dimensions):
+        best = None
+        best_score = float("inf")
+        for _ in range(256):
+            candidate = rng.permutation(levels)
+            trial = np.column_stack([unit[:, :col], candidate])
+            corr = np.corrcoef(trial, rowvar=False)
+            if np.ndim(corr) == 0:
+                score = 0.0
+            else:
+                upper = corr[np.triu_indices(col + 1, k=1)]
+                score = float(np.sum(np.square(upper)))
+            if score < best_score:
+                best, best_score = candidate, score
+                if score < 1e-12:
+                    break
+        unit[:, col] = best
     return unit
 
 
-def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: int | None = None):
+def preview_experiment_names(master: dict):
+    """Calculate the same deterministic names as generation without writing files."""
+    mats = master.get("materials", {})
+    elements = mats.get("elements", [])
+    ranges = dict(master.get("experiment_design", {}).get("parameters", {}))
+    synthesis = master.get("synthesis", {})
+    deposition_enabled = bool(synthesis.get("deposition", {}).get("enabled", False))
+    processing_enabled = bool(synthesis.get("post_processing", {}).get("enabled", False))
+    for key in list(ranges):
+        if key.startswith("stoichiometry_") and not deposition_enabled:
+            ranges.pop(key)
+        elif key in {"gas_pressure_hPa", "ramp_C_per_min", "temperature_c", "duration_min",
+                     "cooling_rate_c_per_min", "quench_at_percent"} and not processing_enabled:
+            ranges.pop(key)
+        elif key in {"thickness_AD", "pressure_mTorr", "rate_%"} and not deposition_enabled:
+            ranges.pop(key)
+    varied, constants = [], {}
+    for key, spec in ranges.items():
+        if spec.get("vary", False):
+            lo, hi = float(spec["lower"]), float(spec["upper"])
+            if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+                raise ValueError(f"Invalid bounds for {key}.")
+            if lo == hi:
+                constants[key] = lo
+            else:
+                varied.append((key, lo, hi))
+        else:
+            value = float(spec["value"])
+            if not math.isfinite(value):
+                raise ValueError(f"Invalid fixed value for {key}.")
+            constants[key] = value
+    requested = int(master.get("experiment_design", {}).get("number_of_experiments", 1))
+    if not 1 <= requested <= 10000:
+        raise ValueError("Number of experiments must be between 1 and 10,000.")
+    n_samples = requested if varied else 1
+    design = master.get("experiment_design", {})
+    method = design.get("sampling_method", "latin_hypercube")
+    seed = design.get("random_seed")
+    if method == "latin_hypercube":
+        sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
+        unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
+    elif method == "linear_grid":
+        unit = _linear_grid_samples(varied, n_samples, seed)
+    else:
+        raise ValueError(f"Unsupported experiment sampling method: {method}")
+    sampled = {key: qmc.scale(unit[:, [j]], [lo], [hi]).ravel()
+               for j, (key, lo, hi) in enumerate(varied)}
+    proc = synthesis.get("post_processing", {})
+    methods = proc.get("methods") or ([proc.get("method")] if proc.get("method") else [])
+    methods = [value for value in methods if value]
+    rows = []
+    for i in range(n_samples):
+        row = dict(constants)
+        row.update({key: float(values[i]) for key, values in sampled.items()})
+        row["post_processing_method"] = (
+            methods[i % len(methods)] if methods and processing_enabled else ""
+        )
+        rows.append(row)
+    process = master.get("campaign", {}).get("process_code")
+    if not process:
+        from app.naming import process_code
+        process = process_code(methods, processing_enabled)
+    names, ranking = build_experiment_names(elements, process, rows)
+    return {"experiment_names": names, "parameter_ranking": ranking,
+            "selected_parameters": ranking[:2], "number_of_experiments": n_samples}
+
+
+def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: int | None = None, campaign_version: int | None = None):
     if not isinstance(n_samples, int) or not 1 <= n_samples <= 10000:
         raise ValueError("Number of experiments must be between 1 and 10,000.")
     mats = master.get("materials", {})
@@ -101,7 +175,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
         unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
     elif sampling_method == "linear_grid":
-        unit = _linear_grid_samples(varied, n_samples)
+        unit = _linear_grid_samples(varied, n_samples, seed)
     else:
         raise ValueError(f"Unsupported experiment sampling method: {sampling_method}")
     sampled = {}
@@ -177,7 +251,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
             "synthesis": {"deposition": deposition_output,
                           "post_processing": post},
             "characterization": master.get("characterization", []),
-            "campaign_definition": "../../campaign_master.yaml",
+            "campaign_version": campaign_version,
+            "campaign_definition": (f"../../versions/v{campaign_version:03d}/experiment_setup.yaml" if campaign_version else "../../campaign_master.yaml"),
         }
         experiment_payloads.append(exp)
         row = {"experiment_id": exp["experiment_id"], **values,
@@ -225,8 +300,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 
     plots = out / "analysis" / "plots"
     plots.mkdir(parents=True, exist_ok=True)
-    numeric_keys = [k for k in keys if k not in {"experiment_id", "post_processing_method"}
-                    and any(isinstance(r.get(k), (int, float)) for r in rows)]
+    numeric_keys = [k for k, _, _ in varied
+                    if k in keys and all(isinstance(r.get(k), (int, float)) for r in rows)]
     # Interactive Plotly outputs. HTML files are self-contained with the Plotly
     # JavaScript bundle, so they can be opened directly from the campaign folder.
     frame = pd.DataFrame(rows)
@@ -240,7 +315,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         )
         fig.update_traces(marker={"size": 9})
         fig.update_layout(template="plotly_white", hovermode="closest")
-        fig.write_html(plots / f"{key}.html", include_plotlyjs="cdn", full_html=True)
+        safe_plot_key = key.replace("%", "pct")
+        fig.write_html(plots / f"{safe_plot_key}.html", include_plotlyjs=True, full_html=True)
 
     if len(numeric_keys) >= 2:
         x_key, y_key = numeric_keys[:2]
@@ -252,7 +328,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         )
         fig.update_traces(marker={"size": 10})
         fig.update_layout(template="plotly_white", hovermode="closest")
-        fig.write_html(plots / "experiment_space.html", include_plotlyjs="cdn", full_html=True)
+        fig.write_html(plots / "experiment_space.html", include_plotlyjs=True, full_html=True)
 
         # Plot the generated setpoints directly, without min-max normalization.
         # Plotly gives each dimension its own axis range, so values remain in
@@ -272,7 +348,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
             height=650,
             coloraxis_colorbar_title_text=numeric_keys[0].replace("_", " "),
         )
-        fig.write_html(plots / "parallel_coordinates.html", include_plotlyjs="cdn", full_html=True)
+        fig.write_html(plots / "parallel_coordinates.html", include_plotlyjs=True, full_html=True)
 
     # Composition-space plots use only stoichiometry coefficients that were
     # actually varied in the campaign. Convert relative coefficients to atomic
@@ -280,26 +356,35 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
     varied_stoichiometry = [
         key for key, _, _ in varied if key.startswith("stoichiometry_")
     ]
-    if len(varied_stoichiometry) in {2, 3, 4}:
-        composition = frame[varied_stoichiometry].astype(float).copy()
-        totals = composition.sum(axis=1)
-        if (totals > 0).all() and (composition >= 0).all().all():
-            fractions = composition.div(totals, axis=0)
+    all_stoichiometry = [f"stoichiometry_{element}" for element in elements
+                         if f"stoichiometry_{element}" in frame.columns]
+    if len(varied_stoichiometry) >= 2 and len(all_stoichiometry) in {2, 3, 4}:
+        # The diagram dimension is the full selected chemical system, not just
+        # the varied subset. Fixed elements remain in the normalization and
+        # appear as constant coordinates in the appropriate simplex.
+        all_coefficients = frame[all_stoichiometry].astype(float).copy()
+        totals = all_coefficients.sum(axis=1)
+        if (totals > 0).all() and (all_coefficients >= 0).all().all():
+            all_fractions = all_coefficients.div(totals, axis=0)
+            fractions = all_fractions[all_stoichiometry].copy()
             element_labels = {
                 key: key.removeprefix("stoichiometry_")
-                for key in varied_stoichiometry
+                for key in all_stoichiometry
             }
             composition_plot = fractions.copy()
             composition_plot["experiment_id"] = frame["experiment_id"]
-            for key in varied_stoichiometry:
-                composition_plot[f"{element_labels[key]} coefficient"] = frame[key]
-            if len(varied_stoichiometry) == 2:
-                first, second = varied_stoichiometry
+            for key in all_stoichiometry:
+                element = key.removeprefix("stoichiometry_")
+                composition_plot[f"{element} total atomic fraction"] = all_fractions[key]
+                composition_plot[f"{element} coefficient"] = frame[key]
+            if len(all_stoichiometry) == 2:
+                first, second = all_stoichiometry
                 fig = px.scatter(
                     composition_plot,
                     x=first,
                     y=second,
-                    hover_data=[f"{element_labels[key]} coefficient" for key in varied_stoichiometry],
+                    hover_data=[f"{element_labels[key]} total atomic fraction" for key in all_stoichiometry]
+                    + [f"{element_labels[key]} coefficient" for key in all_stoichiometry],
                     hover_name="experiment_id",
                     labels={
                         first: f"{element_labels[first]} atomic fraction",
@@ -308,23 +393,24 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     title="Binary composition space",
                 )
                 fig.update_layout(template="plotly_white", xaxis_range=[0, 1], yaxis_range=[0, 1])
-                fig.write_html(plots / "stoichiometry_binary.html", include_plotlyjs="cdn", full_html=True)
-            elif len(varied_stoichiometry) == 3:
-                a, b, c = varied_stoichiometry
+                fig.write_html(plots / "stoichiometry_binary.html", include_plotlyjs=True, full_html=True)
+            elif len(all_stoichiometry) == 3:
+                a, b, c = all_stoichiometry
                 fig = px.scatter_ternary(
                     composition_plot,
                     a=a, b=b, c=c,
                     hover_name="experiment_id",
-                    hover_data=[f"{element_labels[key]} coefficient" for key in varied_stoichiometry],
-                    labels={key: element_labels[key] for key in varied_stoichiometry},
+                    hover_data=[f"{element_labels[key]} total atomic fraction" for key in all_stoichiometry]
+                    + [f"{element_labels[key]} coefficient" for key in all_stoichiometry],
+                    labels={key: element_labels[key] for key in all_stoichiometry},
                     title="Ternary composition space",
                 )
                 fig.update_layout(template="plotly_white")
-                fig.write_html(plots / "stoichiometry_ternary.html", include_plotlyjs="cdn", full_html=True)
+                fig.write_html(plots / "stoichiometry_ternary.html", include_plotlyjs=True, full_html=True)
             else:
                 # Project four-component fractions into tetrahedral Cartesian
                 # coordinates for an interactive 3D quaternary composition plot.
-                a, b, c, d = varied_stoichiometry
+                a, b, c, d = all_stoichiometry
                 root3 = math.sqrt(3.0)
                 root23 = math.sqrt(2.0 / 3.0)
                 x = fractions[b] + 0.5 * fractions[c] + 0.5 * fractions[d]
@@ -334,7 +420,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     "x": x, "y": y, "z": z,
                     "experiment_id": composition_plot["experiment_id"],
                 })
-                for key in varied_stoichiometry:
+                for key in all_stoichiometry:
                     tetrahedral_plot[f"{element_labels[key]} atomic fraction"] = fractions[key]
                     tetrahedral_plot[f"{element_labels[key]} coefficient"] = frame[key]
                 fig = px.scatter_3d(
@@ -344,20 +430,21 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     hover_name="experiment_id",
                     hover_data=[
                         f"{element_labels[key]} atomic fraction"
-                        for key in varied_stoichiometry
+                        for key in all_stoichiometry
                     ] + [
                         f"{element_labels[key]} coefficient"
-                        for key in varied_stoichiometry
+                        for key in all_stoichiometry
                     ],
                     labels={"x": "Tetrahedral X", "y": "Tetrahedral Y", "z": "Tetrahedral Z",
                             f"{element_labels[d]} atomic fraction": f"{element_labels[d]} atomic fraction"},
                     title="Quaternary composition space",
                 )
                 fig.update_layout(template="plotly_white")
-                fig.write_html(plots / "stoichiometry_quaternary.html", include_plotlyjs="cdn", full_html=True)
+                fig.write_html(plots / "stoichiometry_quaternary.html", include_plotlyjs=True, full_html=True)
 
     manifest = {"campaign_id": master["campaign"]["id"],
                 "campaign_name": master.get("campaign", {}).get("name"),
+                "campaign_version": campaign_version,
                 "number_of_experiments": n_samples,
                 "experiments": experiment_mapping,
                 "requested_number_of_experiments": requested_samples,
@@ -372,24 +459,36 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
     return manifest
 
 
-def create_calphad_request(master: dict, campaign_dir: Path):
-    """Create exactly one request per campaign-definition version hash."""
+def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool = False):
+    """Create or retry one CALPHAD request per campaign-definition content hash."""
     import hashlib
     definition = yaml.safe_dump(master, sort_keys=True).encode("utf-8")
     digest = hashlib.sha256(definition).hexdigest()
     folder = Path(campaign_dir) / "calphad"
     folder.mkdir(parents=True, exist_ok=True)
     status_path = folder / "status.json"
+    request_path = folder / "request.yaml"
+    request_id = f"CALPHAD_{master['campaign']['id']}_{digest[:12]}"
+
+    old = {}
     if status_path.exists():
         try:
             old = json.loads(status_path.read_text(encoding="utf-8"))
-            if old.get("definition_sha256") == digest:
-                return old
-        except Exception:
-            pass
+        except (OSError, ValueError):
+            old = {}
+    same_request = (
+        old.get("definition_sha256") == digest
+        or old.get("request_id") == request_id
+    )
+    if same_request and not force_retry:
+        # A matching completed or active request must never be resubmitted.
+        if old.get("status") in {"submitted", "running", "completed"}:
+            return old
+
     request = {
-        "request_id": f"CALPHAD_{master['campaign']['id']}_{digest[:12]}",
-        "campaign_id": master["campaign"]["id"], "definition_sha256": digest,
+        "request_id": request_id,
+        "campaign_id": master["campaign"]["id"],
+        "definition_sha256": digest,
         "elements": master.get("materials", {}).get("elements", []),
         "stoichiometry_ranges": master.get("experiment_design", {}).get("parameters", {}),
         "phase_generation": master.get("computational", {}).get("phase_generation", {"enabled": False}),
@@ -399,18 +498,37 @@ def create_calphad_request(master: dict, campaign_dir: Path):
         "scope": "campaign_definition_only; not per experiment",
         "expected_outputs": ["phase list", "Gibbs energy by phase", "solver metadata"],
     }
-    (folder / "request.yaml").write_text(yaml.safe_dump(request, sort_keys=False), encoding="utf-8")
-    status = {"status": "queued", "definition_sha256": digest, "request_id": request["request_id"],
-              "message": "Request written. Configure CALPHAD_COMMAND to execute a solver adapter."}
-    status_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+    request_path.write_text(yaml.safe_dump(request, sort_keys=False), encoding="utf-8")
+
+    def write_status(payload):
+        temporary = status_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(temporary, status_path)
+
     command = os.getenv("CALPHAD_COMMAND", "").strip()
-    if command:
-        args = shlex.split(command) + ["--request", str(folder / "request.yaml"), "--output", str(folder)]
-        try:
-            subprocess.Popen(args, cwd=str(Path(campaign_dir)))
-            status["status"] = "submitted"
-            status["message"] = "Submitted to configured CALPHAD adapter. Check solver output/status."
-        except Exception as exc:
-            status["status"] = "error"; status["message"] = str(exc)
-        status_path.write_text(json.dumps(status, indent=2), encoding="utf-8")
+    status = {
+        "status": "queued",
+        "definition_sha256": digest,
+        "request_id": request_id,
+        "message": "Request written. Configure CALPHAD_COMMAND to execute a solver adapter.",
+    }
+    if not command:
+        write_status(status)
+        return status
+
+    if os.name == "nt":
+        args = [part.strip('"') for part in shlex.split(command, posix=False)]
+    else:
+        args = shlex.split(command, posix=True)
+    args += ["--request", str(request_path.resolve()), "--output", str(folder.resolve())]
+
+    # Publish submitted before starting the child. The child may immediately
+    # publish running/completed; the parent must not overwrite that newer state.
+    status.update({"status": "submitted", "message": "Submitted to configured CALPHAD adapter."})
+    write_status(status)
+    try:
+        subprocess.Popen(args, cwd=str(Path(campaign_dir)))
+    except Exception as exc:
+        status.update({"status": "error", "message": str(exc)})
+        write_status(status)
     return status

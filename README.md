@@ -28,7 +28,23 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
    pip install -r requirements.txt
    ```
 
-6. Run `run_windows.bat` and open [http://localhost:8001/](http://localhost:8001/).
+6. Set a unique application password before first launch. For one account, in PowerShell for the current session:
+
+   ```powershell
+   $env:SDL_PASSWORD = "replace-with-a-unique-password-at-least-12-characters"
+   ```
+
+   For multiple individual accounts, set `SDL_USERS_JSON` to a JSON object mapping usernames to unique passwords (each at least 12 characters), for example:
+
+   ```powershell
+   $env:SDL_USERS_JSON = '{"researcher1":"unique-password-one","researcher2":"unique-password-two"}'
+   ```
+
+   When `SDL_USERS_JSON` is set, it replaces the single-account `SDL_USERNAME` / `SDL_PASSWORD` configuration. Set `SDL_SESSION_SECRET` to a long random secret for managed deployments. Failed logins are throttled per client address.
+
+7. Configure the approved physical operating limits in `config/options.yaml`. Every parameter maximum is intentionally unset in the public example; the app refuses to accept that parameter until the laboratory-approved maximum is supplied. Do not guess these values.
+
+8. Run `run_windows.bat` and open the configured address. The tracked configuration defaults to localhost. To expose the app on a network, set up HTTPS through a trusted reverse proxy, restrict network access, and enable secure session cookies.
 
 For a hidden background process and automatic startup at Windows sign-in, see [WINDOWS_BACKGROUND_TUTORIAL.md](WINDOWS_BACKGROUND_TUTORIAL.md).
 
@@ -76,9 +92,9 @@ The RTP setup contains one treatment step. The generated experiment YAML stores 
 
 Creates a space-filling design by stratifying each varying parameter range. The random seed is recorded in the campaign definition so that the design can be reproduced.
 
-**Linear-range grid**
+**Balanced linear-level design**
 
-Assigns evenly spaced levels to each varying parameter. The number of levels per dimension is selected from the requested experiment count, and exactly the requested number of points is selected from the implicit grid. The full Cartesian product is not materialized. This method is deterministic and does not use the random seed.
+Assigns every varying parameter evenly spaced marginal levels and permutes their order to reduce pairwise correlations. It is a balanced design, not a full factorial grid. The random seed controls the deterministic permutation search. Inspect the generated correlation structure before using the design for scientific inference.
 
 If all active parameters are fixed, the application generates one unique experiment, even if a larger experiment count was requested. The generation manifest records the requested and actual counts.
 
@@ -144,7 +160,7 @@ The application ranks genuinely varying scientific numeric parameters using thei
 
 The two parameters with the largest normalized ranges are included in the descriptive name. Fixed parameters, metadata, booleans, and internal identifiers are excluded. If only one scientific parameter varies, only that parameter is included. If none vary, the name contains the material token, process code, and sequence number.
 
-Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...nm` label is a descriptive naming convention; it does not convert or change the stored `thickness_AD` value or its units. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
+Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / areal density, stored in AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...AD` label is not a unit conversion. The physical unit and meaning of `thickness_AD` must be explicitly defined by the lab configuration before this parameter is used. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
 
 The final three-digit sequence component keeps descriptive names unique when rounded parameter values coincide. The complete parameter ranking is saved in the generation manifest and campaign naming metadata.
 
@@ -219,3 +235,21 @@ python -m pytest
 ```
 
 Tests cover campaign serialization, experiment generation, naming metadata, and the compatibility requirement that descriptive experiment names do not alter internal experiment IDs, folder names, or setup filenames.
+
+
+## Security, storage and deployment notes
+
+- The tracked `config/app_config.yaml` is a safe example. Put site-specific storage paths in the ignored `config/app_config.local.yaml`; never commit internal network paths. The app and launchers both read the local override.
+- SQLite is always kept on the Campaign Manager host's local disk. Set `database_backup_path` in `config/app_config.local.yaml` to a backup file on the shared storage. The application uses SQLite's online backup API after campaign create/edit operations and atomically replaces the backup file. Do not place the live SQLite database on SMB/NFS.
+- `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
+- Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
+- Plotly HTML files embed their JavaScript and can be opened without internet access.
+- Configure `parameter_limits` in `config/options.yaml` from the validated equipment operating envelopes. The public example deliberately leaves maximums unset, which blocks use until configured.
+
+
+## Legacy desktop editor
+
+`sdl_campaign_manager.py` is deprecated. It writes the legacy schema version
+1.0 and is retained only for legacy inspection/reproduction. Use the web
+Campaign Manager for new schema version 2.0 campaigns. Do not mix its output
+with current web campaign definitions without an explicit migration.

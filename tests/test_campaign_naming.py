@@ -117,4 +117,4 @@ def test_experiment_process_code_uses_the_actual_assigned_treatment():
         ],
     )
     assert names[0].startswith("Cu-Zn-S_SULF_")
-    assert names[1].startswith("Cu-Zn-O_OX_")
+    assert names[1].startswith("Cu-Zn-S-O_OX_")
