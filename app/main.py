@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math
+import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings
 
 import yaml
 from fastapi import FastAPI, Request, HTTPException
@@ -24,7 +24,12 @@ if not CFG_PATH.exists():
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CFG_PATH.write_text(yaml.safe_dump(DEFAULT_CFG, sort_keys=False), encoding="utf-8")
 CFG = {**DEFAULT_CFG, **(yaml.safe_load(CFG_PATH.read_text(encoding="utf-8")) or {})}
-DB = str(CFG["database_path"])
+_configured_db = str(CFG["database_path"])
+if _configured_db.startswith(("\\\\", "//")):
+    warnings.warn("SQLite database_path points to a network share; using local data/campaigns.db instead.", RuntimeWarning)
+    DB = str(BASE / "data" / "campaigns.db")
+else:
+    DB = _configured_db
 STORAGE = str(CFG["storage_root"])
 OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
@@ -166,6 +171,14 @@ def form_to_config(f):
         try: v=float(raw)
         except ValueError: raise ValueError(f"{label} must be numeric.")
         if not math.isfinite(v) or v<=0: raise ValueError(f"{label} must be positive and finite.")
+        limits = OPTIONS.get("parameter_limits", {}).get(k)
+        if not isinstance(limits, dict) or limits.get("min") is None or limits.get("max") is None:
+            raise ValueError(f"Validated physical limits for {k} are not configured in config/options.yaml.")
+        lower, upper = float(limits["min"]), float(limits["max"])
+        if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
+            raise ValueError(f"Invalid configured physical limits for {k}.")
+        if not lower <= v <= upper:
+            raise ValueError(f"{label} must be between {lower:g} and {upper:g} (configured physical limits).")
         return v
     params={}
     def add_parameter(key, label):
