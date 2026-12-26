@@ -4,4 +4,4 @@ storage_root: ./campaigns
 database_path: ./data/campaigns.db
 host: 127.0.0.1
 port: 8001
-session_cookie_secure: true
+session_cookie_secure: false
