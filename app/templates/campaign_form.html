@@ -1,4 +1,26 @@
-{% extends "base.html" %}{% block title %}Campaign setup · SDL{% endblock %}
+{% extends "base.html" %}{% block title %}Campaign setup · SDL{% if form_values is defined and form_values %}
+<script>
+(() => {
+  const submitted = {{ form_values|tojson }};
+  const form = document.getElementById("campaign-form");
+  if (!form) return;
+  for (const [name, raw] of Object.entries(submitted)) {
+    const controls = Array.from(form.querySelectorAll("[name]")).filter(el => el.name === name);
+    for (const el of controls) {
+      if (el.type === "checkbox") {
+        el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
+      } else if (el.type === "radio") {
+        el.checked = String(raw) === el.value;
+      } else if (raw !== null && raw !== undefined) {
+        el.value = String(raw);
+      }
+    }
+  }
+  form.dispatchEvent(new Event("input", {bubbles: true}));
+})();
+</script>
+{% endif %}
+{% endblock %}
 {% set d = data if data is defined and data else {} %}{% set camp=d.get('campaign',{}) %}{% set mats=d.get('materials',{}) %}{% set comp=d.get('computational',{}) %}{% set synth=d.get('synthesis',{}) %}{% set dep=synth.get('deposition',{}) %}{% set proc=synth.get('post_processing',{}) %}
 {% set selected = selected or mats.get('elements',[]) %}
 {% set stoich = mats.get('stoichiometry',{}) %}{% set design = d.get('experiment_design',{}) %}{% set params = design.get('parameters',{}) %}
