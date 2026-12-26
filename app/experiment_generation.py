@@ -358,17 +358,18 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
     ]
     all_stoichiometry = [f"stoichiometry_{element}" for element in elements
                          if f"stoichiometry_{element}" in frame.columns]
-    if len(varied_stoichiometry) in {2, 3, 4} and all_stoichiometry:
-        # Fixed selected elements contribute to the total composition even
-        # though only varied dimensions define the plotted subspace.
+    if len(varied_stoichiometry) >= 2 and len(all_stoichiometry) in {2, 3, 4}:
+        # The diagram dimension is the full selected chemical system, not just
+        # the varied subset. Fixed elements remain in the normalization and
+        # appear as constant coordinates in the appropriate simplex.
         all_coefficients = frame[all_stoichiometry].astype(float).copy()
         totals = all_coefficients.sum(axis=1)
         if (totals > 0).all() and (all_coefficients >= 0).all().all():
             all_fractions = all_coefficients.div(totals, axis=0)
-            fractions = all_fractions[varied_stoichiometry].copy()
+            fractions = all_fractions[all_stoichiometry].copy()
             element_labels = {
                 key: key.removeprefix("stoichiometry_")
-                for key in varied_stoichiometry
+                for key in all_stoichiometry
             }
             composition_plot = fractions.copy()
             composition_plot["experiment_id"] = frame["experiment_id"]
@@ -376,7 +377,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                 element = key.removeprefix("stoichiometry_")
                 composition_plot[f"{element} total atomic fraction"] = all_fractions[key]
                 composition_plot[f"{element} coefficient"] = frame[key]
-            if len(varied_stoichiometry) == 2:
+            if len(all_stoichiometry) == 2:
                 first, second = varied_stoichiometry
                 fig = px.scatter(
                     composition_plot,
@@ -392,8 +393,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                 )
                 fig.update_layout(template="plotly_white", xaxis_range=[0, 1], yaxis_range=[0, 1])
                 fig.write_html(plots / "stoichiometry_binary.html", include_plotlyjs=True, full_html=True)
-            elif len(varied_stoichiometry) == 3:
-                a, b, c = varied_stoichiometry
+            elif len(all_stoichiometry) == 3:
+                a, b, c = all_stoichiometry
                 fig = px.scatter_ternary(
                     composition_plot,
                     a=a, b=b, c=c,
@@ -407,7 +408,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
             else:
                 # Project four-component fractions into tetrahedral Cartesian
                 # coordinates for an interactive 3D quaternary composition plot.
-                a, b, c, d = varied_stoichiometry
+                a, b, c, d = all_stoichiometry
                 root3 = math.sqrt(3.0)
                 root23 = math.sqrt(2.0 / 3.0)
                 x = fractions[b] + 0.5 * fractions[c] + 0.5 * fractions[d]
@@ -427,7 +428,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     hover_name="experiment_id",
                     hover_data=[
                         f"{element_labels[key]} atomic fraction"
-                        for key in varied_stoichiometry
+                        for key in all_stoichiometry
                     ] + [
                         f"{element_labels[key]} coefficient"
                         for key in varied_stoichiometry
