@@ -378,7 +378,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                 composition_plot[f"{element} total atomic fraction"] = all_fractions[key]
                 composition_plot[f"{element} coefficient"] = frame[key]
             if len(all_stoichiometry) == 2:
-                first, second = varied_stoichiometry
+                first, second = all_stoichiometry
                 fig = px.scatter(
                     composition_plot,
                     x=first,
@@ -420,7 +420,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     "x": x, "y": y, "z": z,
                     "experiment_id": composition_plot["experiment_id"],
                 })
-                for key in varied_stoichiometry:
+                for key in all_stoichiometry:
                     tetrahedral_plot[f"{element_labels[key]} atomic fraction"] = fractions[key]
                     tetrahedral_plot[f"{element_labels[key]} coefficient"] = frame[key]
                 fig = px.scatter_3d(
@@ -433,7 +433,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                         for key in all_stoichiometry
                     ] + [
                         f"{element_labels[key]} coefficient"
-                        for key in varied_stoichiometry
+                        for key in all_stoichiometry
                     ],
                     labels={"x": "Tetrahedral X", "y": "Tetrahedral Y", "z": "Tetrahedral Z",
                             f"{element_labels[d]} atomic fraction": f"{element_labels[d]} atomic fraction"},
