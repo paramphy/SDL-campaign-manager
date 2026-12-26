@@ -16,7 +16,7 @@ from app.naming import campaign_name as make_campaign_name, process_code as make
 BASE = Path(__file__).resolve().parent.parent
 CFG_PATH = BASE / "config" / "app_config.yaml"
 DEFAULT_CFG = {
-    "storage_root": r"\\SDL-SHARED\SDL\Campaign_Manager\campaigns",
+    "storage_root": str(BASE / "campaigns"),
     "database_path": str(BASE / "data" / "campaigns.db"),
     "host": "0.0.0.0", "port": 8001, "session_cookie_secure": False
 }
@@ -28,12 +28,17 @@ LOCAL_CFG_PATH = BASE / "config" / "app_config.local.yaml"
 if LOCAL_CFG_PATH.exists():
     CFG.update(yaml.safe_load(LOCAL_CFG_PATH.read_text(encoding="utf-8")) or {})
 _configured_db = str(CFG["database_path"])
+if not Path(_configured_db).is_absolute() and not _configured_db.startswith(("\\\\", "//")):
+    _configured_db = str(BASE / _configured_db)
 if _configured_db.startswith(("\\\\", "//")):
     warnings.warn("SQLite database_path points to a network share; using local data/campaigns.db instead.", RuntimeWarning)
     DB = str(BASE / "data" / "campaigns.db")
 else:
     DB = _configured_db
-STORAGE = str(CFG["storage_root"])
+_storage_root = Path(str(CFG["storage_root"])).expanduser()
+if not _storage_root.is_absolute() and not str(CFG["storage_root"]).startswith(("\\\\", "//")):
+    _storage_root = BASE / _storage_root
+STORAGE = str(_storage_root.resolve())
 OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
 
@@ -104,11 +109,14 @@ def backup_database():
     if not destination:
         return
     target = Path(destination).expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.is_absolute() and not str(destination).startswith(("\\\\", "//")):
+        target = BASE / target
     temporary = target.with_name(target.name + ".tmp")
     try:
-        with sqlite3.connect(DB, timeout=30) as source, sqlite3.connect(str(temporary)) as backup:
-            source.backup(backup)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(DB, timeout=30) as source:
+            with sqlite3.connect(str(temporary)) as backup:
+                source.backup(backup)
         os.replace(temporary, target)
     except Exception as exc:
         try:
@@ -396,32 +404,53 @@ async def preview_campaign_naming(request: Request):
 
 @app.post("/campaigns/new", response_class=HTMLResponse)
 async def create(request: Request):
-    login_required(request); f=await request.form()
+    login_required(request)
+    f = await request.form()
+    folder = None
+    created_in_db = False
     try:
-        cfg=form_to_config(f); cid=cfg["campaign"]["id"]; name=cfg["campaign"]["name"]
+        cfg = form_to_config(f)
+        cid, name = cfg["campaign"]["id"], cfg["campaign"]["name"]
         with db() as c:
-            if c.execute("SELECT 1 FROM campaigns WHERE campaign_id=?",(cid,)).fetchone():
+            if c.execute("SELECT 1 FROM campaigns WHERE campaign_id=?", (cid,)).fetchone():
                 raise ValueError("Campaign ID already exists. Choose a unique ID.")
-            if c.execute("SELECT 1 FROM campaigns WHERE campaign_name=?",(name,)).fetchone():
+            if c.execute("SELECT 1 FROM campaigns WHERE campaign_name=?", (name,)).fetchone():
                 raise ValueError("A campaign with this generated name already exists. Reload the form to obtain a new UTC timestamp.")
         folder = campaign_folder_path(name)
         if folder.exists():
             raise ValueError("A campaign folder with this descriptive name already exists. Reload the form to obtain a new timestamp.")
-        text=yaml_text(cfg); folder, vf=save_yaml(cid,1,text,folder=folder); atomic_write(folder / "campaign_master.yaml", text); atomic_write(folder / "experiment_setup.yaml", text); timestamp=cfg["campaign"]["created_at"]
-        if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
+        folder.mkdir(parents=True, exist_ok=False)
+        text = yaml_text(cfg)
+        vf = folder / "versions" / "v001" / "experiment_setup.yaml"
+        atomic_write(vf, text)
+        atomic_write(folder / "campaign_master.yaml", text)
+        atomic_write(folder / "experiment_setup.yaml", text)
+        timestamp = cfg["campaign"]["created_at"]
         with db() as c:
             c.execute("INSERT INTO campaigns VALUES(?,?,?,?,?,?,?)",
-                      (cid,name,request.session["user"],timestamp,timestamp,1,str(folder)))
+                      (cid, name, request.session["user"], timestamp, timestamp, 1, str(folder)))
             c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
-                      (cid,1,timestamp,request.session["user"],str(vf)))
+                      (cid, 1, timestamp, request.session["user"], str(vf)))
+        created_in_db = True
+        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
+            try:
+                create_calphad_request(cfg, folder)
+            except Exception as calphad_error:
+                warnings.warn(f"Campaign saved, but CALPHAD submission failed: {calphad_error}", RuntimeWarning)
         backup_database()
-        return RedirectResponse(f"/campaigns/{cid}",303)
-    except Exception as e:
+        return RedirectResponse(f"/campaigns/{cid}", 303)
+    except Exception as exc:
+        if folder is not None and folder.exists() and not created_in_db:
+            import shutil
+            shutil.rmtree(folder, ignore_errors=True)
         form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
                        for key in f.keys()}
-        return render(request,"campaign_form.html",mode="new",campaign=None,data={},
-          selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",now()),options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
+        return render(request, "campaign_form.html", mode="new", campaign=None, data={},
+            selected=f.getlist("elements"), campaign_created_at=f.get("campaign_created_at", now()),
+            options=OPTIONS, available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,
+            elements=ELEMENTS, lanthanides=LANTHANIDES, actinides=ACTINIDES,
+            lanthanide_names=LANTHANIDE_NAMES, actinide_names=ACTINIDE_NAMES,
+            atomic_numbers=ATOMIC_NUMBERS, error=str(exc), form_values=form_values)
 
 @app.get("/campaigns/{cid}", response_class=HTMLResponse)
 def detail(request: Request,cid:str):
@@ -437,6 +466,17 @@ def detail(request: Request,cid:str):
     if status_file.exists():
         try: calphad_status=yaml.safe_load(status_file.read_text(encoding="utf-8"))
         except Exception: calphad_status={"status":"unknown"}
+    if calphad_status and calphad_status.get("status") == "submitted":
+        try:
+            submitted_at = datetime.fromisoformat(calphad_status.get("submitted_at", ""))
+            if (datetime.now(timezone.utc) - submitted_at).total_seconds() > 1800:
+                calphad_status["status"] = "error"
+                calphad_status["message"] = "No adapter status update was received within 30 minutes; retry is available."
+                atomic_write(status_file, json.dumps(calphad_status, indent=2))
+        except (TypeError, ValueError):
+            calphad_status["status"] = "error"
+            calphad_status["message"] = "Submission time is missing or invalid; retry is available."
+            atomic_write(status_file, json.dumps(calphad_status, indent=2))
     manifest_file=Path(campaign["storage_path"])/"experiments"/"generation_manifest.yaml"
     manifest=yaml.safe_load(manifest_file.read_text(encoding="utf-8")) if manifest_file.exists() else None
     plots_dir=Path(campaign["storage_path"])/"analysis"/"plots"
@@ -446,103 +486,14 @@ def detail(request: Request,cid:str):
         if path.is_file()
     ] if plots_dir.is_dir() else []
     return render(request,"detail.html",campaign=campaign,versions=versions,yaml_text=text,
-                  can_edit=campaign["owner"]==request.session["user"],calphad_status=calphad_status,
+                  can_edit=True,calphad_status=calphad_status,
                   manifest=manifest,plot_files=plot_files)
-
-@app.get("/campaigns/{cid}/edit", response_class=HTMLResponse)
-def edit_page(request: Request,cid:str):
-    if not is_logged(request): return RedirectResponse("/login",303)
-    with db() as c: campaign=c.execute("SELECT * FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()
-    if not campaign: raise HTTPException(404,"Campaign not found.")
-    if campaign["owner"] != request.session["user"]: raise HTTPException(403,"Only the owner can edit this campaign.")
-    import yaml as y
-    data=y.safe_load((Path(campaign["storage_path"])/"experiment_setup.yaml").read_text(encoding="utf-8")) or {}
-    return render(request,"campaign_form.html",mode="edit",campaign=campaign,data=data,
-      selected=data.get("materials",{}).get("elements",[]),campaign_created_at=data.get("campaign",{}).get("created_at",campaign["created_at"]),preserve_campaign_name=bool(data.get("naming",{}).get("preserve_campaign_name", not data.get("campaign",{}).get("created_at"))),options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,
-      lanthanides=LANTHANIDES,actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=None)
-
-@app.post("/campaigns/{cid}/edit", response_class=HTMLResponse)
-async def edit(request: Request,cid:str):
-    login_required(request); f=await request.form()
-    with db() as c: campaign=c.execute("SELECT * FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()
-    if not campaign: raise HTTPException(404,"Campaign not found.")
-    if campaign["owner"] != request.session["user"]: raise HTTPException(403,"Only the owner can edit this campaign.")
-    try:
-        cfg=form_to_config(f)
-        if cfg["campaign"]["id"] != cid: raise ValueError("Campaign ID cannot be changed.")
-        # A campaign's storage directory is its creation-time identity. Keep
-        # its descriptive name stable on edits so DB metadata and storage_path
-        # cannot drift apart or invalidate orchestration references.
-        cfg["campaign"]["name"] = campaign["campaign_name"]
-        with db() as c:
-            duplicate=c.execute("SELECT 1 FROM campaigns WHERE campaign_name=? AND campaign_id<>?",(cfg["campaign"]["name"],cid)).fetchone()
-        if duplicate: raise ValueError("Another campaign already uses this generated name. Keep the current campaign name or use a distinct material/process combination.")
-        with db() as c:
-            current=c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()["latest_version"]
-        version = int(current) + 1
-        text = yaml_text(cfg)
-        folder = Path(campaign["storage_path"])
-        master_path = folder / "campaign_master.yaml"
-        latest_path = folder / "experiment_setup.yaml"
-        previous_master = master_path.read_text(encoding="utf-8") if master_path.exists() else None
-        previous_latest = latest_path.read_text(encoding="utf-8") if latest_path.exists() else None
-        folder, vf = save_yaml(cid, version, text, folder=folder)
-        timestamp = now()
-        try:
-            # Files are staged before the DB transaction; root copies are updated
-            # inside it. On any failure restore the old copies and remove the
-            # uncommitted version directory so the next save can proceed.
-            with db() as c:
-                cur = c.execute(
-                    "UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? "
-                    "WHERE campaign_id=? AND latest_version=?",
-                    (cfg["campaign"]["name"], timestamp, version, cid, current),
-                )
-                if cur.rowcount != 1:
-                    raise RuntimeError("Another save occurred. Reload and try again.")
-                c.execute(
-                    "INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
-                    (cid, version, timestamp, request.session["user"], str(vf)),
-                )
-                atomic_write(master_path, text)
-                atomic_write(latest_path, text)
-        except Exception:
-            if previous_master is not None:
-                atomic_write(master_path, previous_master)
-            if previous_latest is not None:
-                atomic_write(latest_path, previous_latest)
-            with db() as c:
-                committed = c.execute(
-                    "SELECT 1 FROM versions WHERE campaign_id=? AND version=?",
-                    (cid, version),
-                ).fetchone()
-            if not committed and vf.exists():
-                vf.unlink()
-            raise
-        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
-            try:
-                create_calphad_request(cfg, folder)
-            except Exception:
-                # Campaign persistence must not be rolled back by an optional
-                # external computation request.
-                pass
-        backup_database()
-        return RedirectResponse(f"/campaigns/{cid}",303)
-    except Exception as e:
-        import yaml as y
-        saved_data = y.safe_load((Path(campaign["storage_path"]) / "experiment_setup.yaml").read_text(encoding="utf-8")) or {}
-        form_values = {key: (f.getlist(key) if key in {"elements", "processing_methods"} else f.get(key))
-                       for key in f.keys()}
-        return render(request,"campaign_form.html",mode="edit",campaign=campaign,data=saved_data,
-          selected=f.getlist("elements"),campaign_created_at=f.get("campaign_created_at",campaign["created_at"]),preserve_campaign_name=f.get("preserve_campaign_name")=="true",options=OPTIONS,available_elements=OPTIONS.get("available_elements") or [x[0] for x in ELEMENTS]+LANTHANIDES+ACTINIDES,elements=ELEMENTS,lanthanides=LANTHANIDES,
-          actinides=ACTINIDES,lanthanide_names=LANTHANIDE_NAMES,actinide_names=ACTINIDE_NAMES,atomic_numbers=ATOMIC_NUMBERS,error=str(e),form_values=form_values)
 
 @app.post("/campaigns/{cid}/generate-experiments")
 async def generate_campaign_experiments(request: Request, cid: str):
     login_required(request)
     with db() as c: campaign=c.execute("SELECT * FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()
     if not campaign: raise HTTPException(404,"Campaign not found.")
-    if campaign["owner"] != request.session["user"]: raise HTTPException(403,"Only the owner can generate experiments.")
     folder=Path(campaign["storage_path"]); master_path=folder/"campaign_master.yaml"
     if not master_path.exists(): master_path=folder/"experiment_setup.yaml"
     master=yaml.safe_load(master_path.read_text(encoding="utf-8")) or {}
@@ -567,7 +518,6 @@ def run_campaign_calphad(request: Request, cid: str):
     login_required(request)
     with db() as c: campaign=c.execute("SELECT * FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()
     if not campaign: raise HTTPException(404,"Campaign not found.")
-    if campaign["owner"] != request.session["user"]: raise HTTPException(403,"Only the owner can request CALPHAD.")
     folder=Path(campaign["storage_path"]); master=yaml.safe_load((folder/"campaign_master.yaml").read_text(encoding="utf-8"))
     if not master.get("computational",{}).get("calphad",{}).get("enabled"): raise HTTPException(400,"Enable CALPHAD in the campaign definition first.")
     create_calphad_request(master,folder)
@@ -580,8 +530,6 @@ def retry_campaign_calphad(request: Request, cid: str):
         campaign = c.execute("SELECT * FROM campaigns WHERE campaign_id=?", (cid,)).fetchone()
     if not campaign:
         raise HTTPException(404, "Campaign not found.")
-    if campaign["owner"] != request.session["user"]:
-        raise HTTPException(403, "Only the owner can retry CALPHAD.")
     folder = Path(campaign["storage_path"])
     master_path = folder / "campaign_master.yaml"
     if not master_path.exists():
@@ -596,13 +544,15 @@ def retry_campaign_calphad(request: Request, cid: str):
 @app.get("/campaigns/{cid}/plots/{filename}")
 def campaign_plot(request: Request, cid: str, filename: str):
     if not is_logged(request): return RedirectResponse("/login",303)
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:png|html)", filename): raise HTTPException(404,"Plot not found.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(?:png|html|js)", filename): raise HTTPException(404,"Plot not found.")
     with db() as c: campaign=c.execute("SELECT * FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()
     if not campaign: raise HTTPException(404,"Campaign not found.")
     p=Path(campaign["storage_path"])/"analysis"/"plots"/filename
     if not p.exists(): raise HTTPException(404,"Plot not generated yet.")
     if filename.lower().endswith(".html"):
         return Response(p.read_text(encoding="utf-8"), media_type="text/html; charset=utf-8")
+    if filename.lower().endswith(".js"):
+        return Response(p.read_bytes(), media_type="application/javascript")
     return Response(p.read_bytes(), media_type="image/png")
 
 @app.get("/campaigns/{cid}/download")

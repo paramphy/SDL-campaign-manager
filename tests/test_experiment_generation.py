@@ -201,3 +201,20 @@ def test_calphad_same_definition_keeps_completed_request(tmp_path: Path, monkeyp
     second = create_calphad_request(master, tmp_path)
     assert second["status"] == "completed"
     assert second["definition_sha256"] == first["definition_sha256"]
+
+def test_calphad_hash_ignores_researcher_metadata(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("CALPHAD_COMMAND", raising=False)
+    master = {
+        "campaign": {"id": "calphad-metadata", "researcher": "Researcher A", "objective": "Initial objective"},
+        "materials": {"elements": ["Cu", "Zn"]},
+        "experiment_design": {"parameters": {"thickness_AD": {"vary": True, "lower": 80, "upper": 120}}},
+        "computational": {"calphad": {"enabled": True}},
+    }
+    first = create_calphad_request(master, tmp_path)
+    changed_metadata = {
+        **master,
+        "campaign": {**master["campaign"], "researcher": "Researcher B", "objective": "Reworded objective"},
+    }
+    second = create_calphad_request(changed_metadata, tmp_path)
+    assert second["definition_sha256"] == first["definition_sha256"]
+    assert second["request_id"] == first["request_id"]

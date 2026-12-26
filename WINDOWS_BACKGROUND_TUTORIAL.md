@@ -32,14 +32,30 @@ session_cookie_secure: false
 ```
 
 - Replace the example `storage_root` with the real UNC path used in your lab.
-- `database_path: data/campaigns.db` keeps the SQLite database in the application's local `data` folder. Back up this folder regularly.
+- `database_path: data/campaigns.db` keeps SQLite on the application PC. If you are updating an installation that already has campaigns, migrate the old database before starting the new version (see below).
 - The launch scripts in this package use port `8001`. If you change the port, also change `$Port` in `start_background.ps1` and the URL in this guide.
 
 Then edit `config\options.yaml`. Set `available_elements` to the symbols of targets that are physically available. Keep your existing configuration values if already configured.
 
 **Important:** The app must run under a Windows account that has permission to access the SMB share. A mapped drive such as `Z:` may not exist in a scheduled/background session. Prefer the UNC path (`\\server\share\folder`).
 
-## 4. Test the hidden background launcher manually
+## 4. Set the login password for background startup
+
+The password must be available to the hidden Python process after sign-in. Do not rely on a temporary PowerShell environment variable.
+
+1. Open PowerShell as the same Windows user that will own the scheduled task.
+2. From the application folder, run:
+
+   ```powershell
+   .\\set_password_windows.ps1
+   ```
+
+3. Enter a unique password of at least 12 characters when prompted. It is stored encrypted using Windows DPAPI and can be decrypted only by this Windows user on this computer.
+4. Keep the scheduled task configured to run as this same user. Do not copy `data\\password.dpapi` to another PC or Windows account.
+
+To change the password, run the script again. The script does not configure multiple accounts; for multiple accounts, configure `SDL_USERS_JSON` through your institution's approved secret-management process.
+
+## 5. Test the hidden background launcher manually
 
 1. Open PowerShell in the application folder.
 2. If script execution is restricted for the current session, run:
@@ -62,11 +78,11 @@ Then edit `config\options.yaml`. Set `available_elements` to the symbols of targ
    .\stop_background.ps1
    ```
 
-The application runs without an open terminal window. Standard output and errors are written to `logs\stdout.log` and `logs\stderr.log`.
+The application reads the encrypted password created above before launching Python. The application runs without an open terminal window. Standard output and errors are written to `logs\stdout.log` and `logs\stderr.log`.
 
 You can also double-click `start_background_hidden.vbs` to start it without displaying a PowerShell window. The VBS launcher does not replace Task Scheduler; it is a convenience for manual startup.
 
-## 5. Configure automatic startup with Task Scheduler
+## 6. Configure automatic startup with Task Scheduler
 
 Use the same Windows account that has access to the campaign share.
 
@@ -102,14 +118,14 @@ After this, the Campaign Manager starts automatically when that Windows account 
 
 It reuses the signed-in user's network credentials and is usually the least troublesome option for SMB access. Running while no user is logged on can work, but requires the scheduled-task account to have explicit share and NTFS permissions, and mapped drives are not reliable in that session. If unattended startup before login is essential, coordinate a dedicated service account and permissions with your IT administrator before selecting that mode.
 
-## 6. How to use it after startup
+## 7. How to use it after startup
 
 - On the host PC: `http://localhost:8001/`
 - From another computer on the same permitted lab network: `http://<HOST-COMPUTER-NAME>:8001/`
 - The host firewall must allow inbound TCP port 8001 from the intended lab network. Ask IT to create a restricted rule if you do not have permission.
 - Do not expose this prototype directly to the public internet. It uses HTTP and should remain on a trusted/restricted lab network unless authentication, TLS and deployment security are upgraded.
 
-## 7. Stop, restart and inspect logs
+## 8. Stop, restart and inspect logs
 
 **Stop:** Run `stop_background.ps1` from PowerShell in the application folder.
 
@@ -123,7 +139,7 @@ It reuses the signed-in user's network credentials and is usually the least trou
 
 The logs can grow over time. Archive or clear old logs when the server is stopped. Do not delete the SQLite database or campaign folders when cleaning logs.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | What to check |
 |---|---|
@@ -135,7 +151,7 @@ The logs can grow over time. Archive or clear old logs when the server is stoppe
 | Python packages missing | Run `install_windows.bat` as the same Windows user, then start again. |
 | Task says it ran but server is unavailable | Inspect both log files; confirm that the task action points to the correct application folder. |
 
-## 9. Backups and maintenance
+## 10. Backups and maintenance
 
 Back up these separately:
 

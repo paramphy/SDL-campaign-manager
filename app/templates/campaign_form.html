@@ -1,26 +1,4 @@
-{% extends "base.html" %}{% block title %}Campaign setup · SDL{% if form_values is defined and form_values %}
-<script>
-(() => {
-  const submitted = {{ form_values|tojson }};
-  const form = document.getElementById("campaign-form");
-  if (!form) return;
-  for (const [name, raw] of Object.entries(submitted)) {
-    const controls = Array.from(form.querySelectorAll("[name]")).filter(el => el.name === name);
-    for (const el of controls) {
-      if (el.type === "checkbox") {
-        el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
-      } else if (el.type === "radio") {
-        el.checked = String(raw) === el.value;
-      } else if (raw !== null && raw !== undefined) {
-        el.value = String(raw);
-      }
-    }
-  }
-  form.dispatchEvent(new Event("input", {bubbles: true}));
-})();
-</script>
-{% endif %}
-{% endblock %}
+{% extends "base.html" %}{% block title %}New campaign · SDL{% endblock %}
 {% set d = data if data is defined and data else {} %}{% set camp=d.get('campaign',{}) %}{% set mats=d.get('materials',{}) %}{% set comp=d.get('computational',{}) %}{% set synth=d.get('synthesis',{}) %}{% set dep=synth.get('deposition',{}) %}{% set proc=synth.get('post_processing',{}) %}
 {% set selected = selected or mats.get('elements',[]) %}
 {% set stoich = mats.get('stoichiometry',{}) %}{% set design = d.get('experiment_design',{}) %}{% set params = design.get('parameters',{}) %}
@@ -49,10 +27,10 @@
   {% endif %}
 {% endfor %}
 {% block content %}
-<div class="mb-4"><a href="{% if mode == 'edit' %}/campaigns/{{ campaign.campaign_id }}{% else %}/{% endif %}" class="small text-decoration-none">← Back</a><h1 class="h3 mt-2">{% if mode == 'edit' %}Edit campaign{% else %}Create campaign{% endif %}</h1><p class="text-secondary">Saving creates a new immutable YAML version on the SMB share.</p></div>
-<form id="campaign-form" method="post" action="{% if mode == 'edit' %}/campaigns/{{ campaign.campaign_id }}/edit{% else %}/campaigns/new{% endif %}">
+<div class="mb-4"><a href="/" class="small text-decoration-none">← Dashboard</a><h1 class="h3 mt-2">Create campaign</h1><p class="text-secondary">Campaign definitions are immutable. To change a scientific definition, create a new campaign.</p></div>
+<form id="campaign-form" method="post" action="/campaigns/new">
 <div class="card border-0 shadow-sm mb-3"><div class="card-header bg-white fw-semibold">1. Campaign information</div><div class="card-body row g-3">
-<input type="hidden" name="campaign_id" value="{{ campaign.campaign_id if mode=='edit' else campaign_id }}">
+<input type="hidden" name="campaign_id" value="{{ campaign_id }}">
 <input type="hidden" name="campaign_created_at" value="{{ campaign_created_at }}">
 <input type="hidden" name="preserve_campaign_name" value="{{ 'true' if preserve_campaign_name else 'false' }}">
 <div class="col-12"><div class="border rounded p-3 bg-light" id="naming-preview" aria-live="polite"><div class="fw-semibold mb-1">Naming preview</div><div class="small text-secondary mb-2">Experiment names use the two varying scientific parameters with the largest normalized ranges, (maximum − minimum) / max(|minimum|, |maximum|). Parameters are ordered from largest to smallest range; fixed parameters and metadata are ignored. If fewer than two parameters vary, only the available parameter(s) are used.</div><div class="small text-secondary" id="naming-preview-status">Complete the material and process selections to preview names.</div><div class="mt-2 small" id="naming-preview-ranking"></div><details class="mt-2" id="naming-preview-names" hidden><summary class="small fw-semibold">Generated experiment names</summary><ol class="small mt-2 mb-0" id="naming-preview-list"></ol></details></div></div>
@@ -248,5 +226,37 @@
 {% endfor %}
 </div>
 </div></div>
-<div class="d-flex justify-content-end gap-2 mb-5"><a class="btn btn-outline-secondary" href="{% if mode=='edit' %}/campaigns/{{ campaign.campaign_id }}{% else %}/{% endif %}">Cancel</a><button class="btn btn-primary">{% if mode=='edit' %}Save new version{% else %}Create campaign{% endif %}</button></div>
-</form>{% endblock %}
+<div class="d-flex justify-content-end gap-2 mb-5"><a class="btn btn-outline-secondary" href="/">Cancel</a><button class="btn btn-primary">Create campaign</button></div>
+</form>
+{% if form_values is defined and form_values %}
+<script>
+(() => {
+  const submitted = {{ form_values|tojson }};
+  const form = document.getElementById("campaign-form");
+  if (!form) return;
+  const restore = () => {
+    for (const [name, raw] of Object.entries(submitted)) {
+      const controls = Array.from(form.querySelectorAll("[name]")).filter(el => el.name === name);
+      for (const el of controls) {
+        if (el.type === "checkbox") {
+          el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
+        } else if (el.type === "radio") {
+          el.checked = String(raw) === el.value;
+        } else if (raw !== null && raw !== undefined) {
+          el.value = String(raw);
+        }
+      }
+    }
+  };
+  restore();
+  const observer = new MutationObserver(() => restore());
+  observer.observe(form, {childList: true, subtree: true});
+  setTimeout(() => {
+    restore();
+    form.dispatchEvent(new Event("input", {bubbles: true}));
+    form.dispatchEvent(new Event("change", {bubbles: true}));
+  }, 500);
+})();
+</script>
+{% endif %}
+{% endblock %}

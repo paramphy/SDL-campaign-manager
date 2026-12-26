@@ -12,6 +12,17 @@ if (-not (Test-Path -LiteralPath $Python)) {
 }
 $PortOutput = & $Python -c "import yaml; from pathlib import Path; p=Path('config/app_config.yaml'); c=yaml.safe_load(p.read_text()) or {}; q=Path('config/app_config.local.yaml'); c.update((yaml.safe_load(q.read_text()) or {}) if q.exists() else {}); print(c.get('port',8001))"
 $Port = [int]$PortOutput
+# Load the user-scoped DPAPI-encrypted password created by set_password_windows.ps1.
+$CredentialFile = Join-Path $Root 'data\password.dpapi'
+if (-not $env:SDL_PASSWORD -and -not $env:SDL_USERS_JSON) {
+    if (-not (Test-Path -LiteralPath $CredentialFile)) {
+        throw "No persistent login password found. Run .\set_password_windows.ps1 once as this Windows user."
+    }
+    $SecurePassword = Get-Content -LiteralPath $CredentialFile -Raw | ConvertTo-SecureString
+    $Bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
+    try { $env:SDL_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Bstr) }
+}
 if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir | Out-Null
 }

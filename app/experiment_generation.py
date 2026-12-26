@@ -316,7 +316,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         fig.update_traces(marker={"size": 9})
         fig.update_layout(template="plotly_white", hovermode="closest")
         safe_plot_key = key.replace("%", "pct")
-        fig.write_html(plots / f"{safe_plot_key}.html", include_plotlyjs=True, full_html=True)
+        fig.write_html(plots / f"{safe_plot_key}.html", include_plotlyjs="directory", full_html=True)
 
     if len(numeric_keys) >= 2:
         x_key, y_key = numeric_keys[:2]
@@ -328,7 +328,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         )
         fig.update_traces(marker={"size": 10})
         fig.update_layout(template="plotly_white", hovermode="closest")
-        fig.write_html(plots / "experiment_space.html", include_plotlyjs=True, full_html=True)
+        fig.write_html(plots / "experiment_space.html", include_plotlyjs="directory", full_html=True)
 
         # Plot the generated setpoints directly, without min-max normalization.
         # Plotly gives each dimension its own axis range, so values remain in
@@ -348,7 +348,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
             height=650,
             coloraxis_colorbar_title_text=numeric_keys[0].replace("_", " "),
         )
-        fig.write_html(plots / "parallel_coordinates.html", include_plotlyjs=True, full_html=True)
+        fig.write_html(plots / "parallel_coordinates.html", include_plotlyjs="directory", full_html=True)
 
     # Composition-space plots use only stoichiometry coefficients that were
     # actually varied in the campaign. Convert relative coefficients to atomic
@@ -393,7 +393,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     title="Binary composition space",
                 )
                 fig.update_layout(template="plotly_white", xaxis_range=[0, 1], yaxis_range=[0, 1])
-                fig.write_html(plots / "stoichiometry_binary.html", include_plotlyjs=True, full_html=True)
+                fig.write_html(plots / "stoichiometry_binary.html", include_plotlyjs="directory", full_html=True)
             elif len(all_stoichiometry) == 3:
                 a, b, c = all_stoichiometry
                 fig = px.scatter_ternary(
@@ -406,7 +406,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     title="Ternary composition space",
                 )
                 fig.update_layout(template="plotly_white")
-                fig.write_html(plots / "stoichiometry_ternary.html", include_plotlyjs=True, full_html=True)
+                fig.write_html(plots / "stoichiometry_ternary.html", include_plotlyjs="directory", full_html=True)
             else:
                 # Project four-component fractions into tetrahedral Cartesian
                 # coordinates for an interactive 3D quaternary composition plot.
@@ -440,7 +440,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     title="Quaternary composition space",
                 )
                 fig.update_layout(template="plotly_white")
-                fig.write_html(plots / "stoichiometry_quaternary.html", include_plotlyjs=True, full_html=True)
+                fig.write_html(plots / "stoichiometry_quaternary.html", include_plotlyjs="directory", full_html=True)
 
     manifest = {"campaign_id": master["campaign"]["id"],
                 "campaign_name": master.get("campaign", {}).get("name"),
@@ -462,7 +462,18 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool = False):
     """Create or retry one CALPHAD request per campaign-definition content hash."""
     import hashlib
-    definition = yaml.safe_dump(master, sort_keys=True).encode("utf-8")
+    # Hash only scientific inputs. Researcher names, objectives and timestamps
+    # are provenance metadata and must not trigger a new thermodynamic run.
+    scientific_definition = {
+        "campaign_id": master.get("campaign", {}).get("id"),
+        "materials": master.get("materials", {}),
+        "experiment_design": {
+            "parameters": master.get("experiment_design", {}).get("parameters", {}),
+        },
+        "phase_generation": master.get("computational", {}).get("phase_generation", {}),
+        "calphad": master.get("computational", {}).get("calphad", {}),
+    }
+    definition = yaml.safe_dump(scientific_definition, sort_keys=True).encode("utf-8")
     digest = hashlib.sha256(definition).hexdigest()
     folder = Path(campaign_dir) / "calphad"
     folder.mkdir(parents=True, exist_ok=True)
@@ -482,8 +493,18 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
     )
     if same_request and not force_retry:
         # A matching completed or active request must never be resubmitted.
-        if old.get("status") in {"submitted", "running", "completed"}:
+        if old.get("status") in {"running", "completed"}:
             return old
+        if old.get("status") == "submitted":
+            submitted_at = old.get("submitted_at")
+            try:
+                age = (datetime.now(timezone.utc) - datetime.fromisoformat(submitted_at)).total_seconds()
+            except (TypeError, ValueError):
+                age = 1801
+            if age < 1800:
+                return old
+            old["status"] = "error"
+            old["message"] = "No adapter status update was received within 30 minutes; retry is available."
 
     request = {
         "request_id": request_id,
@@ -524,7 +545,7 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
 
     # Publish submitted before starting the child. The child may immediately
     # publish running/completed; the parent must not overwrite that newer state.
-    status.update({"status": "submitted", "message": "Submitted to configured CALPHAD adapter."})
+    status.update({"status": "submitted", "submitted_at": _utc(), "message": "Submitted to configured CALPHAD adapter."})
     write_status(status)
     try:
         subprocess.Popen(args, cwd=str(Path(campaign_dir)))
