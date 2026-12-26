@@ -48,7 +48,8 @@ def test_generation_uses_descriptive_directories_and_preserves_stable_ids(tmp_pa
         assert data["experiment_name"] == descriptive_name
         assert data["campaign_id"] == "test-campaign"
         assert data["campaign_name"] == "Cu_SULF_20261225T084500Z"
-        assert data["campaign_definition"] == "../../campaign_master.yaml"
+        assert data["campaign_definition"] == "../../versions/v001/experiment_setup.yaml"
+        assert data["campaign_version"] == 1
         assert descriptive_name.endswith(f"_{index:03d}")
         mapping = manifest["experiments"][index - 1]
         assert mapping["experiment_id"] == f"EXP_{index:04d}"
