@@ -400,8 +400,9 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
                     composition_plot,
                     a=a, b=b, c=c,
                     hover_name="experiment_id",
-                    hover_data=[f"{element_labels[key]} coefficient" for key in varied_stoichiometry],
-                    labels={key: element_labels[key] for key in varied_stoichiometry},
+                    hover_data=[f"{element_labels[key]} total atomic fraction" for key in all_stoichiometry]
+                    + [f"{element_labels[key]} coefficient" for key in all_stoichiometry],
+                    labels={key: element_labels[key] for key in all_stoichiometry},
                     title="Ternary composition space",
                 )
                 fig.update_layout(template="plotly_white")
