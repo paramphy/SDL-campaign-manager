@@ -6,7 +6,7 @@ $LogDir = Join-Path $Root 'logs'
 $PidFile = Join-Path $LogDir 'campaign_manager.pid'
 $StdoutLog = Join-Path $LogDir 'stdout.log'
 $StderrLog = Join-Path $LogDir 'stderr.log'
-$Port = 8001
+$Port = 8001 # Used only for the preflight collision check; run_server.py reads config.
 
 if (-not (Test-Path -LiteralPath $Python)) {
     throw "Virtual environment not found. Run install_windows.bat first. Expected: $Python"
@@ -35,7 +35,7 @@ if ($PortInUse) {
     throw "Port $Port is already in use. Check the existing service or change the port in this script and the tutorial."
 }
 
-$Arguments = @('-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', "$Port")
+$Arguments = @('run_server.py')
 $Process = Start-Process -FilePath $Python `
     -ArgumentList $Arguments `
     -WorkingDirectory $Root `
