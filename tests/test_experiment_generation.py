@@ -152,3 +152,30 @@ def test_percent_parameter_uses_url_safe_name_and_plot_filename(tmp_path: Path):
     manifest = generate_experiments(master, tmp_path, n_samples=3, seed=5)
     assert all("%" not in name for name in manifest["experiment_names"])
     assert (tmp_path / "analysis" / "plots" / "rate_pct.html").is_file()
+
+
+
+def test_fixed_elements_are_included_in_composition_normalization(tmp_path: Path):
+    elements = ["Cu", "Zn", "Sn"]
+    master = {
+        "campaign": {"id": "fixed-composition", "name": "fixed-composition", "process_code": "ASDEP"},
+        "materials": {"elements": elements},
+        "experiment_design": {
+            "sampling_method": "latin_hypercube",
+            "parameters": {
+                "stoichiometry_Cu": {"vary": True, "lower": 0.8, "upper": 1.2},
+                "stoichiometry_Zn": {"vary": True, "lower": 0.8, "upper": 1.2},
+                "stoichiometry_Sn": {"vary": False, "value": 8.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True, "setpoints": {"combi": True}},
+            "post_processing": {"enabled": False},
+        },
+    }
+    generate_experiments(master, tmp_path, n_samples=5, seed=17)
+    ternary = tmp_path / "analysis" / "plots" / "stoichiometry_ternary.html"
+    assert ternary.is_file()
+    html = ternary.read_text(encoding="utf-8")
+    assert "Sn coefficient" in html
+    assert "Sn total atomic fraction" in html
