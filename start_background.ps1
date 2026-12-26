@@ -6,12 +6,12 @@ $LogDir = Join-Path $Root 'logs'
 $PidFile = Join-Path $LogDir 'campaign_manager.pid'
 $StdoutLog = Join-Path $LogDir 'stdout.log'
 $StderrLog = Join-Path $LogDir 'stderr.log'
-$PortOutput = & $Python -c "import yaml; from pathlib import Path; p=Path('config/app_config.yaml'); c=yaml.safe_load(p.read_text()) or {}; q=Path('config/app_config.local.yaml'); c.update(yaml.safe_load(q.read_text()) or {} if q.exists() else {}); print(c.get('port',8001))"
-$Port = [int]$PortOutput
 
 if (-not (Test-Path -LiteralPath $Python)) {
     throw "Virtual environment not found. Run install_windows.bat first. Expected: $Python"
 }
+$PortOutput = & $Python -c "import yaml; from pathlib import Path; p=Path('config/app_config.yaml'); c=yaml.safe_load(p.read_text()) or {}; q=Path('config/app_config.local.yaml'); c.update((yaml.safe_load(q.read_text()) or {}) if q.exists() else {}); print(c.get('port',8001))"
+$Port = [int]$PortOutput
 if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir | Out-Null
 }
@@ -22,7 +22,7 @@ if (Test-Path -LiteralPath $PidFile) {
     [int]::TryParse((Get-Content -LiteralPath $PidFile -Raw).Trim(), [ref]$SavedPid) | Out-Null
     if ($SavedPid -gt 0) {
         $Existing = Get-CimInstance Win32_Process -Filter "ProcessId = $SavedPid" -ErrorAction SilentlyContinue
-        if ($Existing -and $Existing.CommandLine -match 'uvicorn app\.main:app') {
+        if ($Existing -and $Existing.CommandLine -match 'run_server\.py') {
             Write-Output "Campaign Manager is already running (PID $SavedPid)."
             exit 0
         }
