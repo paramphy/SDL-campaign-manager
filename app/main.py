@@ -24,6 +24,9 @@ if not CFG_PATH.exists():
     CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CFG_PATH.write_text(yaml.safe_dump(DEFAULT_CFG, sort_keys=False), encoding="utf-8")
 CFG = {**DEFAULT_CFG, **(yaml.safe_load(CFG_PATH.read_text(encoding="utf-8")) or {})}
+LOCAL_CFG_PATH = BASE / "config" / "app_config.local.yaml"
+if LOCAL_CFG_PATH.exists():
+    CFG.update(yaml.safe_load(LOCAL_CFG_PATH.read_text(encoding="utf-8")) or {})
 _configured_db = str(CFG["database_path"])
 if _configured_db.startswith(("\\\\", "//")):
     warnings.warn("SQLite database_path points to a network share; using local data/campaigns.db instead.", RuntimeWarning)
