@@ -28,7 +28,17 @@ The Campaign Manager is a preparation and configuration tool. It does not direct
    pip install -r requirements.txt
    ```
 
-6. Run `run_windows.bat` and open [http://localhost:8001/](http://localhost:8001/).
+6. Set a unique application password before first launch. In PowerShell, for the current session:
+
+   ```powershell
+   $env:SDL_PASSWORD = "replace-with-a-unique-password-at-least-12-characters"
+   ```
+
+   Set `SDL_SESSION_SECRET` to a long random secret for managed deployments. The app refuses to start without a sufficiently strong `SDL_PASSWORD`. Failed logins are throttled per client address.
+
+7. Configure the approved physical operating limits in `config/options.yaml`. Every parameter maximum is intentionally unset in the public example; the app refuses to accept that parameter until the laboratory-approved maximum is supplied. Do not guess these values.
+
+8. Run `run_windows.bat` and open the configured address. The tracked configuration defaults to localhost. To expose the app on a network, set up HTTPS through a trusted reverse proxy, restrict network access, and enable secure session cookies.
 
 For a hidden background process and automatic startup at Windows sign-in, see [WINDOWS_BACKGROUND_TUTORIAL.md](WINDOWS_BACKGROUND_TUTORIAL.md).
 
@@ -144,7 +154,7 @@ The application ranks genuinely varying scientific numeric parameters using thei
 
 The two parameters with the largest normalized ranges are included in the descriptive name. Fixed parameters, metadata, booleans, and internal identifiers are excluded. If only one scientific parameter varies, only that parameter is included. If none vary, the name contains the material token, process code, and sequence number.
 
-Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...nm` label is a descriptive naming convention; it does not convert or change the stored `thickness_AD` value or its units. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
+Parameter abbreviations include `T` (temperature), `t` (duration), `D` (deposition thickness / AD), `P` (sputtering pressure), and `X<Element>` (stoichiometry coefficient). Values are formatted compactly for use in names. The `D...nm` label is not a unit conversion. The physical unit and meaning of `thickness_AD` must be explicitly defined by the lab configuration before this parameter is used. Experiment YAML is written without YAML anchors/aliases, so repeated dictionaries are serialized independently.
 
 The final three-digit sequence component keeps descriptive names unique when rounded parameter values coincide. The complete parameter ranking is saved in the generation manifest and campaign naming metadata.
 
@@ -219,3 +229,13 @@ python -m pytest
 ```
 
 Tests cover campaign serialization, experiment generation, naming metadata, and the compatibility requirement that descriptive experiment names do not alter internal experiment IDs, folder names, or setup filenames.
+
+
+## Security, storage and deployment notes
+
+- The tracked `config/app_config.yaml` is a safe example. Keep site-specific storage paths and credentials in a private deployment configuration; never commit internal network paths.
+- SQLite is always kept on the Campaign Manager host's local disk. Back up `data/campaigns.db` to the shared storage using a scheduled, consistent backup procedure; do not place the live SQLite database on SMB/NFS.
+- `host` and `port` are read by `run_server.py`. The safe example binds to localhost. Network deployment requires a trusted HTTPS reverse proxy and restricted firewall access.
+- Each generated experiment records `campaign_version` and points to the immutable `versions/vNNN/experiment_setup.yaml` definition used to generate it. The generation manifest records the same version.
+- Plotly HTML files embed their JavaScript and can be opened without internet access.
+- Configure `parameter_limits` in `config/options.yaml` from the validated equipment operating envelopes. The public example deliberately leaves maximums unset, which blocks use until configured.
