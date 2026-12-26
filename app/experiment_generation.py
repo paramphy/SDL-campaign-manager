@@ -498,7 +498,7 @@ def create_calphad_request(master: dict, campaign_dir: Path, force_retry: bool =
         if old.get("status") == "submitted":
             submitted_at = old.get("submitted_at")
             try:
-                age = (_dt.datetime.now(_dt.timezone.utc) - _dt.datetime.fromisoformat(submitted_at)).total_seconds()
+                age = (datetime.now(timezone.utc) - _dt.datetime.fromisoformat(submitted_at)).total_seconds()
             except (TypeError, ValueError):
                 age = 1801
             if age < 1800:
