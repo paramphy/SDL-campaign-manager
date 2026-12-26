@@ -10,11 +10,11 @@ PARAMETER_FORMATS = {
     "duration_min": ("t", "m", "RTP duration"),
     "thickness_AD": ("D", "nm", "Deposition thickness"),
     "pressure_mTorr": ("P", "mT", "Sputtering pressure"),
-    "rate_%": ("R", "%", "Deposition rate"),
+    "rate_%": ("R", "pct", "Deposition rate"),
     "gas_pressure_hPa": ("GP", "hPa", "RTP gas pressure"),
     "ramp_C_per_min": ("RR", "Cpm", "RTP ramp rate"),
     "cooling_rate_c_per_min": ("CR", "Cpm", "Cooling rate"),
-    "quench_at_percent": ("Q", "%", "Quench threshold"),
+    "quench_at_percent": ("Q", "pct", "Quench threshold"),
 }
 
 
