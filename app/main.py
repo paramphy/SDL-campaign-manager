@@ -426,14 +426,17 @@ async def create(request: Request):
         atomic_write(folder / "campaign_master.yaml", text)
         atomic_write(folder / "experiment_setup.yaml", text)
         timestamp = cfg["campaign"]["created_at"]
-        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
-            create_calphad_request(cfg, folder)
         with db() as c:
             c.execute("INSERT INTO campaigns VALUES(?,?,?,?,?,?,?)",
                       (cid, name, request.session["user"], timestamp, timestamp, 1, str(folder)))
             c.execute("INSERT INTO versions(campaign_id,version,created_at,editor,yaml_path) VALUES(?,?,?,?,?)",
                       (cid, 1, timestamp, request.session["user"], str(vf)))
         created_in_db = True
+        if cfg.get("computational", {}).get("calphad", {}).get("enabled"):
+            try:
+                create_calphad_request(cfg, folder)
+            except Exception as calphad_error:
+                warnings.warn(f"Campaign saved, but CALPHAD submission failed: {calphad_error}", RuntimeWarning)
         backup_database()
         return RedirectResponse(f"/campaigns/{cid}", 303)
     except Exception as exc:
