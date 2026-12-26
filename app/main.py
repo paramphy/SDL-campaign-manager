@@ -197,7 +197,8 @@ def form_to_config(f):
         try: v=float(raw)
         except ValueError: raise ValueError(f"{label} must be numeric.")
         if not math.isfinite(v) or v<=0: raise ValueError(f"{label} must be positive and finite.")
-        limits = OPTIONS.get("parameter_limits", {}).get(k)
+        limit_config = OPTIONS.get("parameter_limits", {})
+        limits = limit_config.get(k, limit_config.get("stoichiometry_default") if k.startswith("stoichiometry_") else None)
         if not isinstance(limits, dict) or limits.get("min") is None or limits.get("max") is None:
             raise ValueError(f"Validated physical limits for {k} are not configured in config/options.yaml.")
         lower, upper = float(limits["min"]), float(limits["max"])
