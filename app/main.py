@@ -217,13 +217,21 @@ def form_to_config(f):
         try: v=float(raw)
         except ValueError: raise ValueError(f"{label} must be numeric.")
         if not math.isfinite(v) or v<=0: raise ValueError(f"{label} must be positive and finite.")
+        parameter_key = k
+        for suffix in ("_lower", "_upper", "_value"):
+            if parameter_key.endswith(suffix):
+                parameter_key = parameter_key[:-len(suffix)]
+                break
         limit_config = OPTIONS.get("parameter_limits", {})
-        limits = limit_config.get(k, limit_config.get("stoichiometry_default") if k.startswith("stoichiometry_") else None)
+        limits = limit_config.get(
+            parameter_key,
+            limit_config.get("stoichiometry_default") if parameter_key.startswith("stoichiometry_") else None,
+        )
         if not isinstance(limits, dict) or limits.get("min") is None or limits.get("max") is None:
-            raise ValueError(f"Validated physical limits for {k} are not configured in config/options.yaml.")
+            raise ValueError(f"Validated physical limits for {parameter_key} are not configured in config/options.yaml.")
         lower, upper = float(limits["min"]), float(limits["max"])
         if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
-            raise ValueError(f"Invalid configured physical limits for {k}.")
+            raise ValueError(f"Invalid configured physical limits for {parameter_key}.")
         if not lower <= v <= upper:
             raise ValueError(f"{label} must be between {lower:g} and {upper:g} (configured physical limits).")
         return v
