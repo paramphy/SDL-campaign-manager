@@ -110,4 +110,48 @@ document.addEventListener("DOMContentLoaded", () => {
   campaignForm?.addEventListener("change", scheduleNamingPreview);
   scheduleNamingPreview();
   renderSelected(); renderProcessParameters(); applyFilters();
+
+  // Restore a rejected submission only after dynamic controls exist. Restore
+  // controlling vary/fixed selectors first so the correct input is rendered.
+  const submitted = window.__SDL_SUBMITTED_FORM;
+  if (submitted && campaignForm) {
+    const controlsFor = name => [...campaignForm.querySelectorAll("[name]")].filter(el => el.name === name);
+    for (const [name, raw] of Object.entries(submitted)) {
+      if (name === "elements" || name.startsWith("vary_")) continue;
+      for (const el of controlsFor(name)) {
+        if (el.type === "checkbox") {
+          el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
+        } else if (el.type === "radio") {
+          el.checked = String(raw) === el.value;
+        } else if (raw !== null && raw !== undefined) {
+          el.value = String(raw);
+        }
+      }
+    }
+    // Element selection and stage toggles determine which parameter controls exist.
+    renderSelected();
+    renderProcessParameters();
+    for (const [name, raw] of Object.entries(submitted)) {
+      if (!name.startsWith("vary_")) continue;
+      for (const el of controlsFor(name)) {
+        el.value = String(raw);
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    // The mode changes have now rendered either fixed or varying inputs.
+    for (const [name, raw] of Object.entries(submitted)) {
+      if (name.startsWith("vary_") || name === "elements") continue;
+      for (const el of controlsFor(name)) {
+        if (el.type === "checkbox") {
+          el.checked = Array.isArray(raw) ? raw.includes(el.value) : (raw === "on" || raw === el.value);
+        } else if (el.type === "radio") {
+          el.checked = String(raw) === el.value;
+        } else if (raw !== null && raw !== undefined) {
+          el.value = String(raw);
+        }
+      }
+    }
+    scheduleNamingPreview();
+    delete window.__SDL_SUBMITTED_FORM;
+  }
 });
