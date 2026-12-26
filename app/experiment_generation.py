@@ -28,33 +28,107 @@ def _utc():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _linear_grid_samples(varied, n_samples: int):
-    """Return exactly n_samples points selected evenly from a balanced grid.
+def _linear_grid_samples(varied, n_samples: int, seed: int | None = None):
+    """Create a deterministic, marginally balanced linear-level design.
 
-    Each varied dimension receives the same number of evenly spaced levels,
-    m = ceil(n_samples ** (1 / dimensions)). The Cartesian grid therefore has
-    at least n_samples points. To avoid materialising a potentially enormous
-    Cartesian product, choose n_samples evenly distributed flat indices and
-    decode them into grid coordinates.
+    Every dimension receives n_samples evenly spaced levels. The order of
+    levels is permuted per dimension to reduce accidental pairwise correlation.
+    This is a balanced linear design, not a full factorial grid.
     """
     dimensions = len(varied)
     if dimensions == 0:
         return np.empty((n_samples, 0))
-    levels = max(2, math.ceil(n_samples ** (1.0 / dimensions)))
-    total = levels ** dimensions  # Python integers avoid overflow.
     if n_samples == 1:
-        flat_indices = [total // 2]
-    else:
-        flat_indices = [(i * (total - 1)) // (n_samples - 1) for i in range(n_samples)]
+        return np.full((1, dimensions), 0.5)
+    rng = np.random.default_rng(seed)
+    levels = np.linspace(0.0, 1.0, n_samples)
     unit = np.empty((n_samples, dimensions), dtype=float)
-    for row, flat in enumerate(flat_indices):
-        value = flat
-        digits = [0] * dimensions
-        for col in range(dimensions - 1, -1, -1):
-            digits[col] = value % levels
-            value //= levels
-        unit[row, :] = np.asarray(digits, dtype=float) / (levels - 1)
+    unit[:, 0] = levels
+    for col in range(1, dimensions):
+        best = None
+        best_score = float("inf")
+        for _ in range(256):
+            candidate = rng.permutation(levels)
+            trial = np.column_stack([unit[:, :col], candidate])
+            corr = np.corrcoef(trial, rowvar=False)
+            if np.ndim(corr) == 0:
+                score = 0.0
+            else:
+                upper = corr[np.triu_indices(col + 1, k=1)]
+                score = float(np.sum(np.square(upper)))
+            if score < best_score:
+                best, best_score = candidate, score
+                if score < 1e-12:
+                    break
+        unit[:, col] = best
     return unit
+
+
+def preview_experiment_names(master: dict):
+    """Calculate the same deterministic names as generation without writing files."""
+    mats = master.get("materials", {})
+    elements = mats.get("elements", [])
+    ranges = dict(master.get("experiment_design", {}).get("parameters", {}))
+    synthesis = master.get("synthesis", {})
+    deposition_enabled = bool(synthesis.get("deposition", {}).get("enabled", False))
+    processing_enabled = bool(synthesis.get("post_processing", {}).get("enabled", False))
+    for key in list(ranges):
+        if key.startswith("stoichiometry_") and not deposition_enabled:
+            ranges.pop(key)
+        elif key in {"gas_pressure_hPa", "ramp_C_per_min", "temperature_c", "duration_min",
+                     "cooling_rate_c_per_min", "quench_at_percent"} and not processing_enabled:
+            ranges.pop(key)
+        elif key in {"thickness_AD", "pressure_mTorr", "rate_%"} and not deposition_enabled:
+            ranges.pop(key)
+    varied, constants = [], {}
+    for key, spec in ranges.items():
+        if spec.get("vary", False):
+            lo, hi = float(spec["lower"]), float(spec["upper"])
+            if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+                raise ValueError(f"Invalid bounds for {key}.")
+            if lo == hi:
+                constants[key] = lo
+            else:
+                varied.append((key, lo, hi))
+        else:
+            value = float(spec["value"])
+            if not math.isfinite(value):
+                raise ValueError(f"Invalid fixed value for {key}.")
+            constants[key] = value
+    requested = int(master.get("experiment_design", {}).get("number_of_experiments", 1))
+    if not 1 <= requested <= 10000:
+        raise ValueError("Number of experiments must be between 1 and 10,000.")
+    n_samples = requested if varied else 1
+    design = master.get("experiment_design", {})
+    method = design.get("sampling_method", "latin_hypercube")
+    seed = design.get("random_seed")
+    if method == "latin_hypercube":
+        sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
+        unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
+    elif method == "linear_grid":
+        unit = _linear_grid_samples(varied, n_samples, seed)
+    else:
+        raise ValueError(f"Unsupported experiment sampling method: {method}")
+    sampled = {key: qmc.scale(unit[:, [j]], [lo], [hi]).ravel()
+               for j, (key, lo, hi) in enumerate(varied)}
+    proc = synthesis.get("post_processing", {})
+    methods = proc.get("methods") or ([proc.get("method")] if proc.get("method") else [])
+    methods = [value for value in methods if value]
+    rows = []
+    for i in range(n_samples):
+        row = dict(constants)
+        row.update({key: float(values[i]) for key, values in sampled.items()})
+        row["post_processing_method"] = (
+            methods[i % len(methods)] if methods and processing_enabled else ""
+        )
+        rows.append(row)
+    process = master.get("campaign", {}).get("process_code")
+    if not process:
+        from app.naming import process_code
+        process = process_code(methods, processing_enabled)
+    names, ranking = build_experiment_names(elements, process, rows)
+    return {"experiment_names": names, "parameter_ranking": ranking,
+            "selected_parameters": ranking[:2], "number_of_experiments": n_samples}
 
 
 def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: int | None = None):
@@ -101,7 +175,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
         unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
     elif sampling_method == "linear_grid":
-        unit = _linear_grid_samples(varied, n_samples)
+        unit = _linear_grid_samples(varied, n_samples, seed)
     else:
         raise ValueError(f"Unsupported experiment sampling method: {sampling_method}")
     sampled = {}
