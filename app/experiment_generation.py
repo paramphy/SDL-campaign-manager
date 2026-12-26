@@ -225,8 +225,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
 
     plots = out / "analysis" / "plots"
     plots.mkdir(parents=True, exist_ok=True)
-    numeric_keys = [k for k in keys if k not in {"experiment_id", "post_processing_method"}
-                    and any(isinstance(r.get(k), (int, float)) for r in rows)]
+    numeric_keys = [k for k, _, _ in varied
+                    if k in keys and all(isinstance(r.get(k), (int, float)) for r in rows)]
     # Interactive Plotly outputs. HTML files are self-contained with the Plotly
     # JavaScript bundle, so they can be opened directly from the campaign folder.
     frame = pd.DataFrame(rows)
@@ -240,7 +240,8 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         )
         fig.update_traces(marker={"size": 9})
         fig.update_layout(template="plotly_white", hovermode="closest")
-        fig.write_html(plots / f"{key}.html", include_plotlyjs="cdn", full_html=True)
+        safe_plot_key = key.replace("%", "pct")
+        fig.write_html(plots / f"{safe_plot_key}.html", include_plotlyjs="cdn", full_html=True)
 
     if len(numeric_keys) >= 2:
         x_key, y_key = numeric_keys[:2]
@@ -280,19 +281,26 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
     varied_stoichiometry = [
         key for key, _, _ in varied if key.startswith("stoichiometry_")
     ]
-    if len(varied_stoichiometry) in {2, 3, 4}:
-        composition = frame[varied_stoichiometry].astype(float).copy()
-        totals = composition.sum(axis=1)
-        if (totals > 0).all() and (composition >= 0).all().all():
-            fractions = composition.div(totals, axis=0)
+    all_stoichiometry = [f"stoichiometry_{element}" for element in elements
+                         if f"stoichiometry_{element}" in frame.columns]
+    if len(varied_stoichiometry) in {2, 3, 4} and all_stoichiometry:
+        # Fixed selected elements contribute to the total composition even
+        # though only varied dimensions define the plotted subspace.
+        all_coefficients = frame[all_stoichiometry].astype(float).copy()
+        totals = all_coefficients.sum(axis=1)
+        if (totals > 0).all() and (all_coefficients >= 0).all().all():
+            all_fractions = all_coefficients.div(totals, axis=0)
+            fractions = all_fractions[varied_stoichiometry].copy()
             element_labels = {
                 key: key.removeprefix("stoichiometry_")
                 for key in varied_stoichiometry
             }
             composition_plot = fractions.copy()
             composition_plot["experiment_id"] = frame["experiment_id"]
-            for key in varied_stoichiometry:
-                composition_plot[f"{element_labels[key]} coefficient"] = frame[key]
+            for key in all_stoichiometry:
+                element = key.removeprefix("stoichiometry_")
+                composition_plot[f"{element} total atomic fraction"] = all_fractions[key]
+                composition_plot[f"{element} coefficient"] = frame[key]
             if len(varied_stoichiometry) == 2:
                 first, second = varied_stoichiometry
                 fig = px.scatter(
