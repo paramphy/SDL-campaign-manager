@@ -338,7 +338,7 @@ async def create(request: Request):
         folder = campaign_folder_path(name)
         if folder.exists():
             raise ValueError("A campaign folder with this descriptive name already exists. Reload the form to obtain a new timestamp.")
-        text=yaml_text(cfg); folder, vf=save_yaml(cid,1,text,folder=folder); atomic_write(folder / "campaign_master.yaml", text); timestamp=cfg["campaign"]["created_at"]
+        text=yaml_text(cfg); folder, vf=save_yaml(cid,1,text,folder=folder); atomic_write(folder / "campaign_master.yaml", text); atomic_write(folder / "experiment_setup.yaml", text); timestamp=cfg["campaign"]["created_at"]
         if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
         with db() as c:
             c.execute("INSERT INTO campaigns VALUES(?,?,?,?,?,?,?)",
@@ -407,7 +407,7 @@ async def edit(request: Request,cid:str):
         if duplicate: raise ValueError("Another campaign already uses this generated name. Keep the current campaign name or use a distinct material/process combination.")
         with db() as c:
             current=c.execute("SELECT latest_version FROM campaigns WHERE campaign_id=?",(cid,)).fetchone()["latest_version"]
-        version=int(current)+1; text=yaml_text(cfg); folder,vf=save_yaml(cid,version,text,folder=Path(campaign["storage_path"])); atomic_write(folder / "campaign_master.yaml", text); timestamp=now()
+        version=int(current)+1; text=yaml_text(cfg); folder,vf=save_yaml(cid,version,text,folder=Path(campaign["storage_path"])); atomic_write(folder / "campaign_master.yaml", text); atomic_write(folder / "experiment_setup.yaml", text); timestamp=now()
         if cfg.get("computational",{}).get("calphad",{}).get("enabled"): create_calphad_request(cfg, folder)
         with db() as c:
             cur=c.execute("UPDATE campaigns SET campaign_name=?,updated_at=?,latest_version=? WHERE campaign_id=? AND latest_version=?",
