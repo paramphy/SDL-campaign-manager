@@ -18,7 +18,6 @@ logs/*
 # Generated campaign data
 campaigns/*
 !campaigns/.gitkeep
-xxx/
 
 # Private deployment configuration
 config/app_config.local.yaml
