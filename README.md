@@ -1,5 +1,7 @@
 # SDL Campaign Manager
 
+[Read the hosted documentation](https://paramphy.github.io/SDL-campaign-manager/)
+
 A web application for defining, preparing, and organizing combinatorial thin-film experiments. Researchers configure campaign-level scientific objectives and synthesis/characterization settings; the application stores the campaign definition as YAML and generates individual experiment setup files.
 
 The Campaign Manager is a preparation and configuration tool. It does not directly control instruments. Experiment execution is handled by the separate SDL orchestration and instrument-agent software.
