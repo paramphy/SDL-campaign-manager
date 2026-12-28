@@ -21,3 +21,5 @@ campaigns/*
 
 # Private deployment configuration
 config/app_config.local.yaml
+
+archive/*
