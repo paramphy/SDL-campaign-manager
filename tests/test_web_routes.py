@@ -15,6 +15,8 @@ def test_dashboard_requires_authentication():
 
 
 def test_login_attempts_are_throttled():
+    from app import main
+    main._LOGIN_FAILURES.clear()
     client = TestClient(app)
     for _ in range(5):
         response = client.post("/login", data={"username": "SDL", "password": "wrong"})
