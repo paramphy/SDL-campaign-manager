@@ -48,13 +48,13 @@ available_elements: [Cu, Zn, Sn, W, Sb, Bi]
 # for the actual laboratory equipment before creating campaigns. The web app
 # deliberately refuses to accept a parameter whose physical limits are unset.
 parameter_limits:
-  stoichiometry_default: {min: 0.000001, max: null}
-  stoichiometry_Cu: {min: 0.000001, max: null}
-  stoichiometry_Zn: {min: 0.000001, max: null}
-  stoichiometry_Sn: {min: 0.000001, max: null}
-  stoichiometry_W: {min: 0.000001, max: null}
-  stoichiometry_Sb: {min: 0.000001, max: null}
-  stoichiometry_Bi: {min: 0.000001, max: null}
+  stoichiometry_default: {min: 0, max: 1}
+  stoichiometry_Cu: {min: 0, max: 1}
+  stoichiometry_Zn: {min: 0, max: 1}
+  stoichiometry_Sn: {min: 0, max: 1}
+  stoichiometry_W: {min: 0, max: 1}
+  stoichiometry_Sb: {min: 0, max: 1}
+  stoichiometry_Bi: {min: 0, max: 1}
   thickness_AD: {min: 0.000001, max: null}
   pressure_mTorr: {min: 0.000001, max: null}
   rate_%: {min: 0.000001, max: null}
