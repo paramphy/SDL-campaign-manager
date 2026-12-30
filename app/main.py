@@ -43,21 +43,9 @@ OPTIONS_PATH = BASE / "config" / "options.yaml"
 OPTIONS = yaml.safe_load(OPTIONS_PATH.read_text(encoding="utf-8"))
 
 
-_users_json = os.getenv("SDL_USERS_JSON", "").strip()
-if _users_json:
-    try:
-        _plain_users = json.loads(_users_json)
-    except ValueError as exc:
-        raise RuntimeError("SDL_USERS_JSON must be a JSON object mapping usernames to passwords.") from exc
-    if not isinstance(_plain_users, dict) or not _plain_users:
-        raise RuntimeError("SDL_USERS_JSON must contain at least one user.")
-else:
-    _plain_users = {os.getenv("SDL_USERNAME", "SDL").strip(): os.getenv("SDL_PASSWORD", "")}
-if any(not username or len(password) < 12 or password.lower() in {"sdl", "password", "changeme", "changeme123"}
-       for username, password in _plain_users.items()):
-    raise RuntimeError(
-        "Refusing to start: configure SDL_USERS_JSON or SDL_PASSWORD with unique passwords of at least 12 characters."
-    )
+# Simple fixed local credentials. Authentication is required only when a user
+# opens the login page; the server can start without any password configuration.
+_plain_users = {"SDL": "SDL"}
 PASSWORD_HASHES = {}
 for _username, _password in _plain_users.items():
     _salt = secrets.token_bytes(16)
