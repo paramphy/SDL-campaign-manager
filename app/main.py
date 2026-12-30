@@ -296,7 +296,7 @@ def form_to_config(f):
     for k in ["xrd", "raman", "sem_eds", "profilometry", "thorlabs_camera"]:
         if checked(k): chars.append({"technique":k,"enabled":True})
     sampling_method=f.get("sampling_method", "latin_hypercube")
-    if sampling_method not in {"latin_hypercube", "linear_grid"}:
+    if sampling_method not in {"latin_hypercube", "linear_grid", "sobol"}:
         raise ValueError("Select a valid experiment preparation method.")
     cfg={
       "schema_version":"2.0",
