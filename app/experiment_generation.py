@@ -64,6 +64,25 @@ def _linear_grid_samples(varied, n_samples: int, seed: int | None = None):
     return unit
 
 
+
+def _sample_unit_design(method: str, dimensions: int, n_samples: int, seed: int | None = None):
+    """Generate a design in the unit hypercube before scaling to physical bounds.
+
+    Sobol sequences have their strongest balance properties for powers of two.
+    Generate the next power-of-two block and retain the requested prefix so the
+    UI can still accept any experiment count without SciPy balance warnings.
+    """
+    if dimensions == 0:
+        return np.empty((n_samples, 0))
+    if method == "latin_hypercube":
+        return qmc.LatinHypercube(d=dimensions, seed=seed).random(n=n_samples)
+    if method == "linear_grid":
+        return _linear_grid_samples([(None, 0.0, 1.0)] * dimensions, n_samples, seed)
+    if method == "sobol":
+        exponent = int(math.ceil(math.log2(n_samples)))
+        return qmc.Sobol(d=dimensions, scramble=True, seed=seed).random_base2(m=exponent)[:n_samples]
+    raise ValueError(f"Unsupported experiment sampling method: {method}")
+
 def preview_experiment_names(master: dict):
     """Calculate the same deterministic names as generation without writing files."""
     mats = master.get("materials", {})
@@ -102,13 +121,7 @@ def preview_experiment_names(master: dict):
     design = master.get("experiment_design", {})
     method = design.get("sampling_method", "latin_hypercube")
     seed = design.get("random_seed")
-    if method == "latin_hypercube":
-        sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
-        unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
-    elif method == "linear_grid":
-        unit = _linear_grid_samples(varied, n_samples, seed)
-    else:
-        raise ValueError(f"Unsupported experiment sampling method: {method}")
+    unit = _sample_unit_design(method, len(varied), n_samples, seed)
     sampled = {key: qmc.scale(unit[:, [j]], [lo], [hi]).ravel()
                for j, (key, lo, hi) in enumerate(varied)}
     proc = synthesis.get("post_processing", {})
@@ -171,13 +184,7 @@ def generate_experiments(master: dict, output_dir: Path, n_samples: int, seed: i
         n_samples = 1
 
     sampling_method = master.get("experiment_design", {}).get("sampling_method", "latin_hypercube")
-    if sampling_method == "latin_hypercube":
-        sampler = qmc.LatinHypercube(d=len(varied), seed=seed) if varied else None
-        unit = sampler.random(n=n_samples) if sampler else np.empty((n_samples, 0))
-    elif sampling_method == "linear_grid":
-        unit = _linear_grid_samples(varied, n_samples, seed)
-    else:
-        raise ValueError(f"Unsupported experiment sampling method: {sampling_method}")
+    unit = _sample_unit_design(sampling_method, len(varied), n_samples, seed)
     sampled = {}
     for j, (key, lo, hi) in enumerate(varied):
         sampled[key] = qmc.scale(unit[:, [j]], [lo], [hi]).ravel()
