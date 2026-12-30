@@ -1,6 +1,6 @@
 from pathlib import Path
 from datetime import datetime, timezone
-import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings, json
+import hashlib, hmac, os, secrets, sqlite3, tempfile, re, math, warnings
 
 import yaml
 from fastapi import FastAPI, Request, HTTPException
