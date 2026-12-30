@@ -61,3 +61,16 @@ def test_form_no_longer_requires_separate_areal_density_input():
     assert config["experiment_design"]["parameters"]["thickness_AD"] == {
         "vary": False, "value": 100.0
     }
+
+
+
+def test_sobol_is_accepted_as_an_experiment_design_method():
+    fields = _valid_fields()
+    fields = [
+        (key, "sobol" if key == "sampling_method" else value)
+        for key, value in fields
+    ]
+
+    config = form_to_config(FormData(fields))
+
+    assert config["experiment_design"]["sampling_method"] == "sobol"
