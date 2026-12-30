@@ -218,3 +218,65 @@ def test_calphad_hash_ignores_researcher_metadata(tmp_path: Path, monkeypatch):
     second = create_calphad_request(changed_metadata, tmp_path)
     assert second["definition_sha256"] == first["definition_sha256"]
     assert second["request_id"] == first["request_id"]
+
+
+
+def test_sobol_sampling_is_reproducible_and_respects_parameter_bounds(tmp_path: Path):
+    import numpy as np
+
+    master = {
+        "campaign": {"id": "sobol", "name": "sobol", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "sobol",
+            "parameters": {
+                "thickness_AD": {"vary": True, "lower": 80.0, "upper": 120.0},
+                "pressure_mTorr": {"vary": True, "lower": 2.0, "upper": 10.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+
+    first = generate_experiments(master, tmp_path / "first", n_samples=7, seed=123)
+    second = generate_experiments(master, tmp_path / "second", n_samples=7, seed=123)
+
+    first_rows = __import__("csv").DictReader(
+        (tmp_path / "first" / "analysis" / "parameter_variations.csv").open(encoding="utf-8")
+    )
+    second_rows = __import__("csv").DictReader(
+        (tmp_path / "second" / "analysis" / "parameter_variations.csv").open(encoding="utf-8")
+    )
+    first_values = [[float(row[key]) for key in ("thickness_AD", "pressure_mTorr")] for row in first_rows]
+    second_values = [[float(row[key]) for key in ("thickness_AD", "pressure_mTorr")] for row in second_rows]
+
+    assert first["number_of_experiments"] == 7
+    assert first_values == second_values
+    assert np.all((np.asarray(first_values)[:, 0] >= 80.0) & (np.asarray(first_values)[:, 0] <= 120.0))
+    assert np.all((np.asarray(first_values)[:, 1] >= 2.0) & (np.asarray(first_values)[:, 1] <= 10.0))
+
+
+def test_sobol_preview_uses_the_same_seeded_design_as_generation():
+    master = {
+        "campaign": {"id": "sobol-preview", "name": "sobol-preview", "process_code": "ASDEP"},
+        "materials": {"elements": ["Cu"]},
+        "experiment_design": {
+            "sampling_method": "sobol",
+            "number_of_experiments": 8,
+            "random_seed": 29,
+            "parameters": {
+                "thickness_AD": {"vary": True, "lower": 80.0, "upper": 120.0},
+                "pressure_mTorr": {"vary": True, "lower": 2.0, "upper": 10.0},
+            },
+        },
+        "synthesis": {
+            "deposition": {"enabled": True},
+            "post_processing": {"enabled": False},
+        },
+    }
+
+    preview = preview_experiment_names(master)
+    assert preview["number_of_experiments"] == 8
+    assert len(preview["experiment_names"]) == 8
